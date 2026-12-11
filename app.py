@@ -2359,25 +2359,17 @@ def export_assets():
     from openpyxl.styles import Font, PatternFill, Alignment, PatternFill
     from openpyxl.utils import get_column_letter
 
-    status_f   = request.args.get('status', '')
-    type_f     = request.args.get('type', '')
-    customer_f = request.args.get('customer', '')
-    bu_f       = request.args.get('bu', '')
-
-    data = fetch_assets_raw()
-    rows = [r for r in data if r['contract_status'] != 'returned']
-    if status_f:   rows = [r for r in rows if r['contract_status'] == status_f]
-    if type_f:     rows = [r for r in rows if r['asset_type'].lower() == type_f.lower()]
-    if customer_f: rows = [r for r in rows if r['customer_code'] == customer_f]
-    if bu_f:       rows = [r for r in rows if r['emp_bu_code'] == bu_f]
+    # ใช้ filter ชุดเดียวกับตารางหน้า IT Assets / รายงาน PDF — ไฟล์ต้องตรงกับที่เห็นบนหน้าจอ
+    rows = _apply_asset_filters(list(fetch_assets_raw()), request.args)
     rows.sort(key=lambda r: (r['days_remaining'] is None, r['days_remaining'] or 0))
 
     wb = Workbook()
     ws = wb.active
     ws.title = 'IT Assets'
 
-    headers = ['Asset No.', 'S/N', 'ประเภท', 'รุ่น', 'ผู้ถือครอง', 'BU', 'แผนก',
-               'บริษัท', 'วันเริ่ม', 'วันหมดสัญญา', 'เหลือ (วัน)', 'สถานะ', 'ค่าเช่า/เดือน', 'PO']
+    headers = ['Asset No.', 'Computer ID', 'S/N', 'ประเภท', 'รุ่น', 'ผู้ถือครอง', 'BU', 'แผนก',
+               'บริษัท', 'เช่า/ซื้อ', 'eDevice', 'วันเริ่ม', 'วันหมดสัญญา', 'เหลือ (วัน)', 'สถานะ',
+               'ค่าเช่า/เดือน', 'PO']
     ws.append(headers)
     hfill = PatternFill('solid', fgColor='1E3A5F')
     for cell in ws[1]:
@@ -2385,12 +2377,14 @@ def export_assets():
         cell.fill = hfill
         cell.alignment = Alignment(horizontal='center')
 
-    status_thai = {'ok': 'ปกติ', 'warning': 'ใกล้หมด (180วัน)', 'critical': 'วิกฤต (90วัน)', 'expired': 'หมดแล้ว', 'unknown': 'ไม่ระบุ'}
+    status_thai = {'ok': 'ปกติ', 'warning': 'ใกล้หมด (180วัน)', 'critical': 'วิกฤต (90วัน)',
+                   'expired': 'หมดแล้ว', 'returned': 'คืนแล้ว', 'unknown': 'ไม่ระบุ'}
     for r in rows:
         ws.append([
-            r['asset_no'], r['serial_no'], r['asset_type'], r['model'],
+            r['asset_no'], r.get('computer_id') or '', r['serial_no'], r['asset_type'], r['model'],
             r['user_name'], r['emp_bu_code'] or '', r['emp_dept'] or r['dept_sheet'],
-            r['customer_name'], r['start_date'], r['end_date'],
+            r['customer_name'], r.get('ownership') or '', r.get('edevice_status') or '',
+            r['start_date'], r['end_date'],
             r['days_remaining'], status_thai.get(r['contract_status'], ''),
             r['monthly_charge'], r['po_no']
         ])

@@ -2108,9 +2108,9 @@ function filterAssetEdExpire() {
   document.getElementById('tab-assets').scrollIntoView({ behavior: 'smooth' });
 }
 
-// ออกรายงาน PDF ตาม filter ปัจจุบันทั้งหมด — รวม filter ฝั่ง client (checkbox/eDevice status)
-// เพื่อให้ตัวเลขในรายงานตรงกับที่เห็นบนหน้าจอ
-function exportAssetReport(btn) {
+// filter ปัจจุบันทั้งหมด — รวม filter ฝั่ง client (checkbox/eDevice status)
+// ใช้กับ PDF และ Excel เพื่อให้ไฟล์ได้ข้อมูลชุดเดียวกับที่เห็นบนหน้าจอ
+function currentAssetFilterParams() {
   const params = new URLSearchParams({
     q:            assetFilters.q,
     type:         assetFilters.type,
@@ -2129,6 +2129,11 @@ function exportAssetReport(btn) {
   ].forEach(([id, key]) => {
     if (document.getElementById(id)?.checked) params.set(key, '1');
   });
+  return params;
+}
+
+function exportAssetReport(btn) {
+  const params = currentAssetFilterParams();
 
   // รายงานใช้เวลาสร้างสักครู่ — บอกสถานะบนปุ่มไว้ก่อน
   if (btn) {
@@ -2140,12 +2145,7 @@ function exportAssetReport(btn) {
 }
 
 function exportAssets() {
-  const params = new URLSearchParams({
-    status:   assetFilters.status,
-    type:     assetFilters.type,
-    bu:       assetFilters.bu,
-  });
-  window.location = '/api/assets/export?' + params;
+  window.location = '/api/assets/export?' + currentAssetFilterParams();
 }
 
 // ==============================
