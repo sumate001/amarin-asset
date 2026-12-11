@@ -4470,9 +4470,11 @@ def edevice_apply():
     assets = fetch_edevice_assets(force_live=force)
 
     conn = get_db()
-    emp_rows = conn.execute('SELECT id, emp_code, name FROM employees').fetchall()
+    emp_rows = conn.execute('SELECT id, emp_code, name, status FROM employees').fetchall()
     code_map = {str(e['emp_code']).strip(): e['id'] for e in emp_rows if e['emp_code']}
     name_map = {_norm(re.sub(r'\([^)]*\)', '', e['name'] or '')): e['id'] for e in emp_rows}
+    inactive_ids = {e['id'] for e in emp_rows if e['status'] != 'active'}
+    active_ids   = {e['id'] for e in emp_rows if e['status'] == 'active'}
 
     assigned, skipped, protected, code_updated = 0, 0, 0, 0
 
@@ -4484,6 +4486,14 @@ def edevice_apply():
         ec = str(a.get('emp_code', '') or '').strip()
         nm = _norm(re.sub(r'\([^)]*\)', '', a.get('emp_name', '') or ''))
         emp_id = code_map.get(ec) or name_map.get(nm)
+        # emp_code ชี้ไปแถวที่ inactive แต่ชื่อใน eDevice ตรงกับคนที่ active อีกแถว
+        # = เคสเปลี่ยนชื่อที่ถูกแยกเป็น 2 แถว → ผูกกับแถว active และย้าย emp_code ไปด้วย
+        by_name = name_map.get(nm)
+        if (ec and emp_id in inactive_ids and by_name in active_ids and by_name != emp_id):
+            conn.execute("UPDATE employees SET emp_code=NULL WHERE id=?", (emp_id,))
+            conn.execute("UPDATE employees SET emp_code=? WHERE id=?", (ec, by_name))
+            emp_id = code_map[ec] = by_name
+            code_updated += 1
 
         cid = a['computer_id']
         note = f"{a.get('device_type','')} {a.get('brand','')} {a.get('serial_no','')}".strip()
@@ -4628,9 +4638,64 @@ SYNC_FIELDS = [
     ('phone',      'เบอร์ต่อ'),
 ]
 
+def _email_key(email):
+    """email สำหรับจับคู่: ตัวพิมพ์เล็ก และไม่สน . _ - ในชื่อหน้า @
+    (HR เคยเปลี่ยน sunon.se → sunon_se ตอนแก้ชื่อ)"""
+    email = (email or '').strip().lower()
+    if '@' not in email:
+        return ''
+    local, domain = email.split('@', 1)
+    return re.sub(r'[._-]', '', local) + '@' + domain
+
+
+def _match_intranet(intranet_employees, db_employees):
+    """จับคู่พนักงาน Intranet ↔ DB
+
+    1) ชื่อตรงกัน  2) ชื่อไม่ตรง แต่ email ตรงกับคนใน DB ที่ชื่อหายไปจาก Intranet
+    → ถือว่า "เปลี่ยนชื่อ" (คนเดิม) ไม่ใช่ลาออก + คนใหม่
+    เดิมจับด้วยชื่ออย่างเดียว คนเปลี่ยนชื่อจึงถูก inactive + ถอน software
+    แล้วถูกเพิ่มเป็นแถวใหม่ที่ไม่มี emp_code → eDevice ผูกเครื่องกลับไปที่แถวเก่า
+
+    คืน (pairs, renamed_ids): pairs = [(intranet_e, db_row | None)], db_row เป็น dict
+    """
+    intranet_names = {_norm(e['name']) for e in intranet_employees}
+    db_by_name = {}
+    for emp in db_employees:
+        db_by_name.setdefault(_norm(emp['name']), dict(emp))
+
+    # คนใน DB ที่ชื่อไม่อยู่ใน Intranet แล้ว = ผู้ที่อาจเปลี่ยนชื่อ (active มาก่อน inactive)
+    orphans = {}
+    for emp in sorted(db_employees, key=lambda e: e['status'] != 'active'):
+        k = _email_key(emp['email'])
+        if k and _norm(emp['name']) not in intranet_names:
+            orphans.setdefault(k, []).append(dict(emp))
+
+    pairs, renamed_ids = [], set()
+    for e in intranet_employees:
+        db = db_by_name.get(_norm(e['name']))
+        if not db:
+            cands = [c for c in orphans.get(_email_key(e.get('email')), [])
+                     if c['id'] not in renamed_ids]
+            if cands:
+                db = cands[0]
+                renamed_ids.add(db['id'])
+        pairs.append((e, db))
+    return pairs, renamed_ids
+
+
+def _intranet_changes(e, db):
+    changes = []
+    for field, label in SYNC_FIELDS:
+        old_val = re.sub(r'\s+', ' ', (db.get(field) or '')).strip()
+        new_val = re.sub(r'\s+', ' ', (e.get(field) or '')).strip()
+        if new_val and old_val != new_val:
+            changes.append({'field': field, 'label': label, 'old': old_val, 'new': new_val})
+    return changes
+
+
 @app.route('/api/sync/preview', methods=['GET'])
 def sync_preview():
-    """Fetch intranet and return full diff (inactive / add / update)."""
+    """Fetch intranet and return full diff (inactive / add / update / rename)."""
     try:
         intranet_employees = fetch_intranet_employees()
     except RuntimeError as e:
@@ -4638,47 +4703,30 @@ def sync_preview():
     except Exception:
         app.logger.exception('ดึงข้อมูลจาก Intranet ไม่สำเร็จ')
         return jsonify({'error': 'ไม่สามารถดึงข้อมูลจาก Intranet (ดูรายละเอียดใน log)'}), 500
-    intranet_map = { _norm(e['name']): e for e in intranet_employees }
 
     conn = get_db()
     db_employees = conn.execute(
-        'SELECT id, name, status, bu, bu_code, department, position, email, phone FROM employees'
+        'SELECT id, name, nickname, status, bu, bu_code, department, position, email, phone FROM employees'
     ).fetchall()
     conn.close()
 
-    to_inactive, to_add, to_update = [], [], []
+    pairs, renamed_ids = _match_intranet(intranet_employees, db_employees)
+    matched_ids = {db['id'] for _, db in pairs if db}
 
-    db_map = {}
-    for emp in db_employees:
-        db_map[_norm(emp['name'])] = dict(emp)
+    to_inactive = [dict(emp) for emp in db_employees
+                   if emp['status'] == 'active' and emp['id'] not in matched_ids]
+    to_add = [e for e, db in pairs if not db]
+    to_update, to_rename = [], []
 
-    # active in DB but not in intranet → inactive
-    for emp in db_employees:
-        key = _norm(emp['name'])
-        if emp['status'] == 'active' and key not in intranet_map:
-            to_inactive.append(dict(emp))
-
-    # in intranet but not in DB → add
-    for e in intranet_employees:
-        key = _norm(e['name'])
-        if key not in db_map:
-            to_add.append(e)
-
-    # in both → check for field changes
-    for e in intranet_employees:
-        key = _norm(e['name'])
-        db = db_map.get(key)
+    for e, db in pairs:
         if not db:
             continue
-        changes = []
-        for field, label in SYNC_FIELDS:
-            old_val = re.sub(r'\s+', ' ', (db.get(field) or '')).strip()
-            new_val = re.sub(r'\s+', ' ', (e.get(field) or '')).strip()
-            if new_val and old_val != new_val:
-                changes.append({
-                    'field': field, 'label': label,
-                    'old': old_val, 'new': new_val
-                })
+        changes = _intranet_changes(e, db)
+        if db['id'] in renamed_ids:
+            to_rename.append({'id': db['id'], 'old_name': db['name'], 'new_name': e['name'],
+                              'status': db['status'], 'email': e.get('email', '')})
+            changes.insert(0, {'field': 'name', 'label': 'ชื่อ-สกุล',
+                               'old': db['name'], 'new': e['name']})
         if changes:
             structural = [c for c in changes if c['field'] in ('bu_code', 'bu', 'department', 'position')]
             to_update.append({
@@ -4707,12 +4755,13 @@ def sync_preview():
         'to_inactive':    to_inactive,
         'to_add':         to_add,
         'to_update':      to_update,
+        'to_rename':      to_rename,
     })
 
 
 @app.route('/api/sync/apply', methods=['POST'])
 def sync_apply():
-    """Apply the sync: inactive / add / update."""
+    """Apply the sync: inactive / add / update / rename."""
     try:
         intranet_employees = fetch_intranet_employees()
     except RuntimeError as e:
@@ -4720,34 +4769,33 @@ def sync_apply():
     except Exception:
         app.logger.exception('ดึงข้อมูลจาก Intranet ไม่สำเร็จ')
         return jsonify({'error': 'ไม่สามารถดึงข้อมูลจาก Intranet (ดูรายละเอียดใน log)'}), 500
-    intranet_map = { _norm(e['name']): e for e in intranet_employees }
 
     conn = get_db()
     db_employees = conn.execute(
-        'SELECT id, name, status, bu, bu_code, department, position, email, phone FROM employees'
+        'SELECT id, name, nickname, status, bu, bu_code, department, position, email, phone FROM employees'
     ).fetchall()
-    db_map = { _norm(emp['name']): dict(emp) for emp in db_employees }
 
-    inactivated, added, updated = 0, 0, 0
+    pairs, renamed_ids = _match_intranet(intranet_employees, db_employees)
+    matched_ids = {db['id'] for _, db in pairs if db}
+    inactivated, added, updated, renamed = 0, 0, 0, 0
     gone = []
 
-    # 1. active in DB but not in intranet → inactive
+    # 1. active in DB but not in intranet (ทั้งชื่อและ email) → inactive
     for emp in db_employees:
-        key = _norm(emp['name'])
-        if emp['status'] == 'active' and key not in intranet_map:
+        if emp['status'] == 'active' and emp['id'] not in matched_ids:
             conn.execute(
                 "UPDATE employees SET status='inactive', updated_at=datetime('now','localtime') WHERE id=?",
                 (emp['id'],)
             )
             inactivated += 1
             gone.append(emp['id'])
+
     # คนที่ออกแล้ว → ถอน software คืนคลัง
     sw_released = _release_inactive_software(conn, gone, reason='Sync Intranet: ไม่พบในระบบ HR')
 
-    # 2. in intranet but not in DB → add
-    for e in intranet_employees:
-        key = _norm(e['name'])
-        if key not in db_map:
+    for e, db in pairs:
+        # 2. in intranet but not in DB → add
+        if not db:
             conn.execute(
                 '''INSERT INTO employees (bu, bu_code, department, name, nickname, position, email, phone, status)
                    VALUES (?,?,?,?,?,?,?,?,?)''',
@@ -4755,22 +4803,19 @@ def sync_apply():
                  e['nickname'], e['position'], e['email'], e['phone'], 'active')
             )
             added += 1
-
-    # 3. in both → update changed fields
-    for e in intranet_employees:
-        key = _norm(e['name'])
-        db = db_map.get(key)
-        if not db:
             continue
-        updates = {}
-        for field, _ in SYNC_FIELDS:
-            old_val = (db.get(field) or '').strip()
-            new_val = (e.get(field) or '').strip()
-            if new_val and old_val != new_val:
-                updates[field] = new_val
+
+        # 3. in both → update changed fields (+ ชื่อ/ชื่อเล่น/สถานะ ถ้าเปลี่ยนชื่อ)
+        updates = {c['field']: c['new'] for c in _intranet_changes(e, db)}
+        if db['id'] in renamed_ids:
+            updates['name'] = re.sub(r'\s+', ' ', e['name']).strip()
+            if e.get('nickname'):
+                updates['nickname'] = e['nickname']
+            updates['status'] = 'active'
+            renamed += 1
+            app.logger.warning('Sync Intranet: เปลี่ยนชื่อ id=%s %s → %s (จับคู่ด้วย email)',
+                               db['id'], db['name'], e['name'])
         if updates:
-            # normalize whitespace before saving
-            updates = {k: re.sub(r'\s+', ' ', v).strip() for k, v in updates.items()}
             set_clause = ', '.join(f'{f}=?' for f in updates)
             vals = list(updates.values()) + [db['id']]
             conn.execute(
@@ -4781,8 +4826,69 @@ def sync_apply():
 
     conn.commit()
     conn.close()
+    _invalidate_asset_cache()
     return jsonify({'ok': True, 'inactivated': inactivated, 'added': added, 'updated': updated,
-                    'software_released': sw_released})
+                    'renamed': renamed, 'software_released': sw_released})
+
+
+def _merge_employee(conn, old_id, new_id):
+    """รวมแถวพนักงานซ้ำ (old → new) จากเคสเปลี่ยนชื่อที่ sync เดิมแยกเป็น 2 คน
+
+    ย้าย emp_code, เครื่อง, software, log ไปที่ new · คืน software ที่ถูกถอนตอน
+    Sync Intranet ตั้ง old เป็น inactive · แล้วลบ old (ไม่ commit)
+    คืนจำนวน software ที่คืนให้
+    """
+    old = conn.execute('SELECT * FROM employees WHERE id=?', (old_id,)).fetchone()
+    new = conn.execute('SELECT * FROM employees WHERE id=?', (new_id,)).fetchone()
+    if old['emp_code'] and not new['emp_code']:
+        conn.execute('UPDATE employees SET emp_code=? WHERE id=?', (old['emp_code'], new_id))
+    for col in ('start_date', 'note'):
+        if old[col] and not new[col]:
+            conn.execute(f'UPDATE employees SET {col}=? WHERE id=?', (old[col], new_id))
+
+    conn.execute('UPDATE asset_assignments SET employee_id=? WHERE employee_id=?', (new_id, old_id))
+    conn.execute('UPDATE asset_transfer_log SET from_employee_id=? WHERE from_employee_id=?', (new_id, old_id))
+    conn.execute('UPDATE asset_transfer_log SET to_employee_id=? WHERE to_employee_id=?', (new_id, old_id))
+
+    have = {r[0] for r in conn.execute(
+        'SELECT software_id FROM software_assignments WHERE employee_id=?', (new_id,))}
+    for r in conn.execute('SELECT * FROM software_assignments WHERE employee_id=?', (old_id,)).fetchall():
+        if r['software_id'] in have:
+            conn.execute('DELETE FROM software_assignments WHERE id=?', (r['id'],))
+        else:
+            conn.execute('UPDATE software_assignments SET employee_id=? WHERE id=?', (new_id, r['id']))
+            have.add(r['software_id'])
+
+    restored = 0
+    for r in conn.execute(
+            "SELECT * FROM software_release_log WHERE employee_id=? AND reason LIKE 'Sync Intranet%'",
+            (old_id,)).fetchall():
+        if r['software_id'] not in have:
+            conn.execute(
+                'INSERT INTO software_assignments (employee_id, software, software_id, note, created_at) '
+                'VALUES (?,?,?,?,?)',
+                (new_id, r['software'], r['software_id'], r['note'], r['assigned_at']))
+            have.add(r['software_id'])
+            restored += 1
+        conn.execute('DELETE FROM software_release_log WHERE id=?', (r['id'],))
+    conn.execute('UPDATE software_release_log SET employee_id=? WHERE employee_id=?', (new_id, old_id))
+    conn.execute('DELETE FROM employees WHERE id=?', (old_id,))
+    return restored
+
+
+def find_renamed_duplicates(conn):
+    """คู่ (inactive เก่า, active ใหม่) ที่ email ตรงกันแต่ชื่อต่าง = เคสเปลี่ยนชื่อที่ถูกแยกเป็น 2 คน"""
+    active = {}
+    for r in conn.execute("SELECT * FROM employees WHERE status='active'"):
+        k = _email_key(r['email'])
+        if k:
+            active.setdefault(k, []).append(r)
+    pairs = []
+    for r in conn.execute("SELECT * FROM employees WHERE status='inactive'"):
+        m = active.get(_email_key(r['email']), [])
+        if len(m) == 1 and _norm(m[0]['name']) != _norm(r['name']):
+            pairs.append((r, m[0]))
+    return pairs
 
 
 init_db()
@@ -4790,6 +4896,22 @@ init_db()
 if __name__ == '__main__':
     import sys
     # subprocess entry point — เรียกจาก /api/sync/edevice/fetch-start
+    # ซ่อมเคสเปลี่ยนชื่อที่ sync เดิมแยกเป็น 2 คน: python app.py --merge-renamed [--apply]
+    if '--merge-renamed' in sys.argv:
+        conn = get_db()
+        pairs = find_renamed_duplicates(conn)
+        for old, new in pairs:
+            print(f"{old['id']:>5} {old['emp_code'] or '-':>6} {old['name']}  →  {new['id']:>5} {new['name']}")
+        if '--apply' in sys.argv:
+            restored = sum(_merge_employee(conn, old['id'], new['id']) for old, new in pairs)
+            conn.commit()
+            _invalidate_asset_cache()
+            print(f'รวมแล้ว {len(pairs)} คู่ · คืน software {restored} รายการ')
+        else:
+            print(f'{len(pairs)} คู่ (dry-run — ใส่ --apply เพื่อรวมจริง)')
+        conn.close()
+        sys.exit(0)
+
     if '--edevice-fetch' in sys.argv:
         try:
             assets = fetch_edevice_assets(force_live=True)

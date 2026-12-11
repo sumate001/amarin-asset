@@ -9,6 +9,13 @@
   ให้ local AI ภายในอ่านข้อมูลพนักงาน, asset, software, printer, eDevice sync ผ่าน API (ระยะที่ 1: อ่านอย่างเดียว, มี audit log)
 - `deploy.sh` เช็กว่า MCP server ยังตอบหลัง deploy และเตือนให้อัปเดต MCP เมื่อแก้ API
 
+### Fixed
+- **พนักงานเปลี่ยนชื่อแล้ว sync ไม่เปลี่ยน / ถูกแยกเป็น 2 คน** — Sync Intranet จับคู่ด้วยชื่ออย่างเดียว คนเปลี่ยนชื่อจึงถูก
+  inactive + ถอน software แล้วถูกเพิ่มเป็นแถวใหม่ที่ไม่มี emp_code ทำให้ Sync eDevice ผูกเครื่องกลับไปที่แถวเก่า (ชื่อเก่า)
+  - Sync Intranet: ถ้าชื่อไม่ตรงให้จับคู่ด้วย email (ไม่สน . _ -) → อัปเดตชื่อในแถวเดิมแทน (preview มี `to_rename`)
+  - Sync eDevice: emp_code ชี้แถว inactive แต่ชื่อตรงกับแถว active → ผูกกับแถว active และย้าย emp_code
+  - `python app.py --merge-renamed [--apply]` รวมแถวซ้ำที่เกิดไปแล้ว (ย้ายเครื่อง/software/emp_code, คืน software ที่ถูกถอน)
+
 ### Changed
 - README: เขียนส่วน Deployment ใหม่ให้ตรงกับ production จริง (systemd user service `amarin-asset`, `.env`, backup ใน `backups/`)
   และเพิ่ม Security note — API บน `0.0.0.0:5100` ไม่มี authentication
