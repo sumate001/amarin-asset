@@ -3006,8 +3006,16 @@ function renderSwVendor() {
                ? `<small>(ยังไม่ได้บันทึกชุด ${v.groups.cc_pending})</small>` : ''}</span>` : ''}
     ${v.unused.length ? `<span class="sv-none">ยังไม่มีใครถือ: ${v.unused.map(esc).join(' · ')}</span>` : ''}`;
 
-  document.getElementById('sv-products').innerHTML = v.products.map(p =>
-    `<span class="sv-prod"><b>${p.total.toLocaleString()}</b> ${esc(p.name)}</span>`).join('') +
+  // ยอดรายโปรแกรม = คนที่ซื้อแยกจริง (ไม่นับคนที่อยู่ใน All Apps — ตรงกับแผนต่ออายุ)
+  const everyone = v.by_bu.flatMap(b => b.depts.flatMap(d => d.people_list));
+  const isAA     = p => !!(R && p.cc);
+  const singleOf = (ppl, prod) => ppl.filter(p => !isAA(p) && p.products.includes(prod)).length;
+  const inAAOf   = (ppl, prod) => ppl.filter(p => isAA(p) && p.products.includes(prod)).length;
+  document.getElementById('sv-products').innerHTML = v.products.map(p => {
+    const single = singleOf(everyone, p.name), viaAA = inAAOf(everyone, p.name);
+    return `<span class="sv-prod" title="${R ? `ซื้อแยก ${single} คน · ใช้ผ่าน All Apps ${viaAA} คน` : ''}">
+      <b>${single.toLocaleString()}</b> ${esc(p.name)}${viaAA ? `<small class="sv-prod-aa">+${viaAA} ใน All Apps</small>` : ''}</span>`;
+  }).join('') +
     (R ? `<span class="sv-rule-note"><span class="sv-cc">✓</span> =
             ถือชุด ${esc(R.label)} อยู่ หรือใช้ ${esc(v.vendor)} ตั้งแต่ ${R.min} ตัวขึ้นไป
             (ไม่นับ ${R.exclude.map(x => esc(x.replace(/^Adobe /, ''))).join(', ')})</span>` : '');
@@ -3043,9 +3051,14 @@ function renderSwVendor() {
         <span class="bu-badge bu-${esc(b.bu_code)}">${esc(b.bu_code)}</span>
         <span class="sv-bu-num"><b>${b.licenses.toLocaleString()}</b> license · ${b.people.toLocaleString()} คน · ${b.depts.length} ฝ่าย
           ${R && b.cc ? `· <span class="sv-cc">✓</span> <b class="sv-cc-b">${b.cc}</b> คนใช้ All Apps` : ''}</span>
-        <span class="sv-bu-prods">${Object.entries(b.products)
-          .sort((x, y) => y[1] - x[1])
-          .map(([n, c]) => `${esc(n.replace(/^Adobe /, ''))} ${c}`).join(' · ')}</span>
+        <span class="sv-bu-prods" title="${R ? 'จำนวนคนที่ซื้อแยก (ไม่นับคนที่ใช้ All Apps)' : ''}">${(() => {
+          const ppl = b.depts.flatMap(d => d.people_list);
+          return Object.keys(b.products)
+            .map(n => [n, singleOf(ppl, n)]).filter(([, c]) => c)
+            .sort((x, y) => y[1] - x[1])
+            .map(([n, c]) => `${esc(n.replace(/^Adobe /, ''))} ${c}`).join(' · ')
+            || (R ? 'ไม่มีคนซื้อแยก' : '');
+        })()}</span>
       </div>
       ${!buOpen ? '' : b.depts.map(d => {
         const dKey  = `dept:${b.bu_code}|${d.department}`;
@@ -3089,8 +3102,8 @@ function renderSwVendor() {
                     ${prods.map(pr => {
                       const it = p.items.find(i => i.product === pr);
                       return `<td class="sv-cell">${it
-                        ? `<span class="sv-on${it.in_bundle ? ' sv-in-bundle' : ''}"
-                                 title="${it.in_bundle ? 'ใช้ผ่านชุดรวม — ไม่นับเป็น license แยก' : 'ซื้อแยก'}${it.note ? ' · ' + esc(it.note) : ''}">●</span>`
+                        ? `<span class="sv-on${it.in_bundle || isAA(p) ? ' sv-in-bundle' : ''}"
+                                 title="${it.in_bundle || isAA(p) ? 'ใช้ผ่าน All Apps — ไม่นับเป็น license แยก' : 'ซื้อแยก'}${it.note ? ' · ' + esc(it.note) : ''}">●</span>`
                         : '<span class="sv-off">·</span>'}</td>`;
                     }).join('')}
                     <td class="sv-cell" title="${p.has_bundle
@@ -3104,9 +3117,9 @@ function renderSwVendor() {
               </tbody>
               <tfoot>
                 <tr>
-                  <td class="sv-sticky">รวม ${d.shown.length.toLocaleString()} คน</td><td></td>
-                  ${prods.map(pr => `<td class="sv-cell">${d.shown.filter(p =>
-                    p.products.includes(pr)).length}</td>`).join('')}
+                  <td class="sv-sticky">รวม ${d.shown.length.toLocaleString()} คน</td>
+                  <td class="sv-pos">${R ? 'ซื้อแยก' : ''}</td>
+                  ${prods.map(pr => `<td class="sv-cell" title="${R ? `ซื้อแยก · ไม่นับคนที่ใช้ All Apps ${inAAOf(d.shown, pr)} คน` : ''}">${singleOf(d.shown, pr)}</td>`).join('')}
                   <td class="sv-cell"><b>${d.shown.reduce((n, p) => n + p.licenses, 0)}</b></td>
                   ${R ? `<td class="sv-cell sv-cc-b">${d.shown.filter(p => p.cc).length}</td>` : ''}
                 </tr>

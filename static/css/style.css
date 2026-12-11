@@ -1256,3 +1256,6 @@ tbody td { padding: 10px 14px; vertical-align: middle; }
 .swc-bu-tab.active { color: #7e22ce; border-bottom-color: #7e22ce; }
 .swc-bu-note { font-size: .74rem; color: #64748b; margin-bottom: 10px; }
 .swcat-form-grid input:disabled { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }
+
+/* ยอดรายโปรแกรม: ตัวเลขหลัก = ซื้อแยก, ส่วนที่อยู่ใน All Apps แสดงจาง ๆ */
+.sv-prod-aa { margin-left: 4px; font-size: .68rem; color: #a78bfa; font-weight: 500; }
