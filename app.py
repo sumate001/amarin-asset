@@ -1528,6 +1528,20 @@ def _sync_catalog_seats(conn, cid):
                   prices.pop() if len(prices) == 1 else None, cid))   # {None} → None
 
 
+def _renew_date_error(d):
+    """วันต่ออายุต้องเป็น YYYY-MM-DD จริง (เคยมีพิมพ์ปีเกินเป็น 262027-03-10 แล้วหลุดเข้า DB)"""
+    renew = (d.get('renew_date') or '').strip()
+    if not renew:
+        return None
+    try:
+        if len(renew) != 10:
+            raise ValueError
+        date.fromisoformat(renew)
+    except ValueError:
+        return f'วันต่ออายุไม่ถูกต้อง: {renew} (ต้องเป็น ปี-เดือน-วัน เช่น 2027-03-18)'
+    return None
+
+
 def _set_bu_seats(conn, cid, bu, d):
     """บันทึกจำนวนซื้อ/วันต่ออายุ/ราคา ของ BU หนึ่ง (ว่างหมด = ลบแถวทิ้ง)"""
     seats = _int_or_none(d.get('seats'))
@@ -1614,6 +1628,8 @@ def software_catalog_add():
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
+    if (err := _renew_date_error(d)):
+        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE',
@@ -1644,6 +1660,8 @@ def software_catalog_update(cid):
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
+    if (err := _renew_date_error(d)):
+        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE AND id<>?',
@@ -2615,8 +2633,13 @@ def dashboard_software():
     conn = get_db()
     rows = _software_rows(conn)
     catalog = conn.execute(
-        'SELECT id, name, category, vendor, license_type, is_active FROM software_catalog'
+        'SELECT id, name, category, vendor, license_type, is_active, renew_date FROM software_catalog'
     ).fetchall()
+    renew_by_sw = defaultdict(dict)
+    for r in conn.execute('SELECT software_id, bu_code, renew_date FROM software_bu_seats '
+                          'WHERE renew_date IS NOT NULL AND renew_date <> ""'):
+        renew_by_sw[r['software_id']][r['bu_code']] = r['renew_date']
+    renew_of = {c['id']: c['renew_date'] for c in catalog}
     members = _bundle_map(conn)
     cover   = _emp_covered(conn, members)
     names   = {c['id']: c['name'] for c in catalog}
@@ -2647,7 +2670,10 @@ def dashboard_software():
         s.setdefault('meta', {'id': r['software_id'], 'name': r['name'],
                               'category': r['category'], 'vendor': r['vendor'],
                               'license_type': r['license_type'],
-                              'is_active': r['is_active'], 'is_bundle': r['is_bundle']})
+                              'is_active': r['is_active'], 'is_bundle': r['is_bundle'],
+                              # วันหมดอายุ: renew_date = ใกล้สุดของทุก BU, renew_by_bu = ราย BU
+                              'renew_date': renew_of.get(r['software_id']),
+                              'renew_by_bu': renew_by_sw.get(r['software_id'], {})})
         if r['emp_id'] is not None:
             holders.add(r['emp_id'])
             per_bu[bu_of(r)]['emps'].add(r['emp_id'])

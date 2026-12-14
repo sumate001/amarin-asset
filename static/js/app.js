@@ -2750,6 +2750,26 @@ function renderSwDash() {
   if (!swVendor) loadSwVendor(); else renderSwVendor();
 }
 
+/** วันหมดอายุ license ในตาราง Software × BU — เลือก BU = ของ BU นั้น, ทุก BU = วันที่ใกล้สุด */
+function swExpiryCell(r, bu) {
+  const byBu = r.renew_by_bu || {};
+  const d    = bu ? byBu[bu] : r.renew_date;
+  if (!d) return '<span style="color:#cbd5e1">—</span>';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(new Date(d)))
+    return `<span style="color:#dc2626;font-weight:600" title="วันที่บันทึกไว้ผิดรูปแบบ — แก้ได้ที่คลัง Software">⚠ ${esc(d)}</span>`;
+
+  const days = Math.round((new Date(d) - new Date(new Date().toDateString())) / 86400000);
+  const sub  = days < 0 ? `หมดแล้ว ${-days} วัน` : days <= 90 ? `อีก ${days} วัน` : '';
+  const color = days < 0 ? '#dc2626' : days <= 90 ? '#b45309' : '#475569';
+  const perBu = Object.entries(byBu).sort((a, b) => a[1].localeCompare(b[1]));
+  const varies = !bu && new Set(perBu.map(([, v]) => v)).size > 1;
+  const tip = perBu.length ? perBu.map(([b, v]) => `${b}: ${_dateFmt(v)}`).join('\n') : '';
+  return `<span style="color:${color};font-weight:${days <= 90 ? 700 : 500};white-space:nowrap"
+                title="${esc(tip)}">${_dateFmt(d)}</span>
+          ${sub ? `<div style="font-size:.68rem;color:${color}">${sub}</div>` : ''}
+          ${varies ? `<div style="font-size:.66rem;color:#94a3b8" title="${esc(tip)}">ต่างกันราย BU (ใกล้สุด)</div>` : ''}`;
+}
+
 /** ตาราง Software × BU — กรอง BU แล้วคอลัมน์จะเหลือเฉพาะ BU นั้น */
 function renderSwDashTable() {
   const q   = (document.getElementById('sd-search').value || '').trim().toLowerCase();
@@ -2778,6 +2798,7 @@ function renderSwDashTable() {
         <th style="${TH}">Software</th>
         <th style="${TH}">หมวด</th>
         <th style="${TH}">ลิขสิทธิ์</th>
+        <th style="${TH}" title="${bu ? 'วันหมดอายุของ ' + esc(bu) : 'วันหมดอายุที่ใกล้สุดของทุก BU — ชี้ดูราย BU'}">หมดอายุ</th>
         ${cols.map(c => `<th style="${TH};text-align:right">${esc(c)}</th>`).join('')}
         <th style="${TH};text-align:right">รวม</th>
         <th style="${TH};text-align:right" title="ถือโดยพนักงานที่ไม่ Active">⚠️</th>
@@ -2793,13 +2814,14 @@ function renderSwDashTable() {
             </td>
             <td style="${TD};color:#64748b">${esc(r.category) || '—'}</td>
             <td style="${TD};color:#64748b">${SW_LICENSE_LABEL[r.license_type] || '—'}</td>
+            <td style="${TD};font-size:.78rem">${swExpiryCell(r, bu)}</td>
             ${cols.map(c => `<td style="${TD};text-align:right;color:#475569">${r.by_bu[c] || '<span style="color:#e2e8f0">—</span>'}</td>`).join('')}
             <td style="${TD};text-align:right;font-weight:800;color:#7e22ce">${tot(r).toLocaleString()}</td>
             <td style="${TD};text-align:right">${r.inactive ? `<span class="sd-warn">${r.inactive}</span>` : ''}</td>
           </tr>`).join('')}
       </tbody>
       <tfoot><tr style="background:#f8fafc;border-top:2px solid #e2e8f0;font-weight:700">
-        <td style="${TD}">รวม ${rows.length} รายการ</td><td style="${TD}"></td><td style="${TD}"></td>
+        <td style="${TD}">รวม ${rows.length} รายการ</td><td style="${TD}"></td><td style="${TD}"></td><td style="${TD}"></td>
         ${cols.map(c => `<td style="${TD};text-align:right">${rows.reduce((n, r) => n + (r.by_bu[c] || 0), 0).toLocaleString()}</td>`).join('')}
         <td style="${TD};text-align:right;color:#7e22ce">${grand.toLocaleString()}</td>
         <td style="${TD}"></td>
