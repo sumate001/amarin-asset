@@ -1586,7 +1586,8 @@ function startSwCatalogEdit(cid) {
   swcMembersAll = false;
   renderSwcMembers();
   document.getElementById('swc-active-wrap').style.display = '';
-  swcLotFieldsShow(false);
+  // ยังไม่มีล็อต → ให้กรอกล็อตแรกที่นี่ได้ · มีแล้ว → ไปแก้ที่ 📦 ล็อต (มีได้หลายล็อตคนละวันหมด)
+  swcLotFieldsShow(!c.lots, c.lots);
   document.getElementById('swc-save-btn').textContent = 'บันทึก';
   document.getElementById('swc-cancel-btn').style.display = '';
   swcSetError('');
@@ -1612,9 +1613,15 @@ function cancelSwCatalogEdit() {
   swcSetError('');
 }
 
-/** ช่องล็อตแรกในฟอร์มคลัง — ตอนเพิ่มใหม่เท่านั้น (รายการเดิมมีหลายล็อต แก้ที่ 📦 ล็อต) */
-function swcLotFieldsShow(on) {
+/** ช่องล็อตแรกในฟอร์มคลัง — ตอนเพิ่มใหม่ หรือแก้ไขรายการที่ยังไม่มีล็อต */
+let swcLotOn = true;
+function swcLotFieldsShow(on, nLots = 0) {
+  swcLotOn = on;
   document.querySelectorAll('.swc-lot1').forEach(el => el.style.display = on ? '' : 'none');
+  const hint = document.getElementById('swc-lot-hint');
+  hint.style.display = nLots ? '' : 'none';
+  hint.innerHTML = nLots ? `รายการนี้มี <b>${nLots}</b> ล็อตการซื้อ${swcBu ? 'ของ ' + esc(swcBu) : ''}แล้ว —
+    แก้จำนวน / วันหมดอายุ / ราคา หรือเพิ่มการซื้อรอบใหม่ ที่ปุ่ม <b>📦 ล็อต</b> ของรายการนี้` : '';
   ['swc-lot-seats', 'swc-lot-start', 'swc-lot-end', 'swc-lot-price', 'swc-lot-po']
     .forEach(id => { document.getElementById(id).value = ''; });
   if (swcBu) document.getElementById('swc-lot-bu').value = swcBu;
@@ -1633,7 +1640,7 @@ async function saveSwCatalog() {
   // เลิกเป็นชุดรวม = ล้างรายการที่ครอบคลุมทิ้งด้วย
   body.members = body.is_bundle ? [...swcMembers] : [];
   if (!body.name) { swcSetError('กรุณาระบุชื่อ Software'); return; }
-  if (!swCatEditId) {
+  if (swcLotOn) {
     const g = id => document.getElementById('swc-lot-' + id).value.trim();
     const lot = { bu_code: g('bu'), seats: g('seats'), start_date: g('start'), end_date: g('end'),
                   unit_price: g('price'), po_no: g('po') };

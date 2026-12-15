@@ -1639,6 +1639,24 @@ def _lot_dict(r, today=None):
     return d
 
 
+def _first_lot(d):
+    """ล็อตแรกที่กรอกมากับฟอร์มคลัง (ไม่บังคับ) — คืน (bu, fields, error)"""
+    lot = d.get('lot')
+    if not lot:
+        return '', None, None
+    bu = (lot.get('bu_code') or '').strip()
+    if not bu:
+        return '', None, 'ระบุจำนวน/วันหมดอายุแล้ว ต้องเลือก BU ด้วย'
+    f, err = _lot_payload(lot)
+    return bu, f, err
+
+
+def _insert_lot(conn, cid, bu, f):
+    conn.execute(f'INSERT INTO software_lots (software_id, bu_code, {", ".join(f)}) '
+                 f'VALUES (?,?,{",".join("?" * len(f))})', (cid, bu, *f.values()))
+    _sync_bu_from_lots(conn, cid, bu)
+
+
 @app.route('/api/software/lots', methods=['GET'])
 def software_lots_list():
     """ล็อตการซื้อ ?software_id= ?bu= ?all=1 (รวมล็อตที่ต่ออายุแล้ว/ยกเลิก)"""
@@ -1886,14 +1904,9 @@ def software_catalog_add():
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
     # ล็อตแรก (ไม่บังคับ) — กรอกจำนวน/วันหมดอายุมาพร้อมตอนเพิ่มเข้าคลัง
-    lot, lot_bu = d.get('lot') or None, ''
-    if lot:
-        lot_bu = (lot.get('bu_code') or '').strip()
-        if not lot_bu:
-            return jsonify({'error': 'ระบุจำนวน/วันหมดอายุแล้ว ต้องเลือก BU ด้วย'}), 400
-        lot, err = _lot_payload(lot)
-        if err:
-            return jsonify({'error': err}), 400
+    lot_bu, lot, err = _first_lot(d)
+    if err:
+        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE',
@@ -1910,10 +1923,7 @@ def software_catalog_add():
     new_id = cur.lastrowid
     _set_bundle_members(conn, new_id, d.get('members'))
     if lot:
-        conn.execute(
-            f'INSERT INTO software_lots (software_id, bu_code, {", ".join(lot)}) '
-            f'VALUES (?,?,{",".join("?" * len(lot))})', (new_id, lot_bu, *lot.values()))
-        _sync_bu_from_lots(conn, new_id, lot_bu)
+        _insert_lot(conn, new_id, lot_bu, lot)
     conn.commit()
     conn.close()
     return jsonify({'ok': True, 'id': new_id, 'name': name})
@@ -1925,12 +1935,20 @@ def software_catalog_update(cid):
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
+    # รายการที่ยังไม่มีล็อต (เช่น ซื้อขาดที่ไม่เคยลงจำนวน) กรอกล็อตแรกจากฟอร์มแก้ไขได้
+    lot_bu, lot, err = _first_lot(d)
+    if err:
+        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE AND id<>?',
                     (name, cid)).fetchone():
         conn.close()
         return jsonify({'error': f'"{name}" มีอยู่ในคลังแล้ว'}), 409
+    if lot and conn.execute("SELECT 1 FROM software_lots WHERE software_id=? AND bu_code=? "
+                            "AND status='active'", (cid, lot_bu)).fetchone():
+        conn.close()
+        return jsonify({'error': f'{lot_bu} มีล็อตอยู่แล้ว — แก้จำนวน/วันหมดอายุที่ปุ่ม 📦 ล็อต'}), 409
 
     cur = conn.execute(
         '''UPDATE software_catalog
@@ -1945,6 +1963,8 @@ def software_catalog_update(cid):
         return jsonify({'error': 'ไม่พบรายการในคลัง'}), 404
     if 'members' in d:
         _set_bundle_members(conn, cid, d.get('members'))
+    if lot:
+        _insert_lot(conn, cid, lot_bu, lot)
     # ชื่อที่บันทึกไว้กับพนักงานเป็นสำเนา — เปลี่ยนชื่อในคลังต้องตามไปแก้ด้วย
     conn.execute('UPDATE software_assignments SET software=? WHERE software_id=?', (name, cid))
     conn.commit()
