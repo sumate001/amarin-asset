@@ -610,18 +610,6 @@
               <option value="free">ฟรี / Freeware</option>
             </select>
           </div>
-          <div>
-            <label>จำนวนที่ซื้อ (license)</label>
-            <input id="swc-seats" type="number" min="0" step="1" placeholder="ยังไม่ระบุ">
-          </div>
-          <div>
-            <label>วันหมดอายุ / ต่ออายุ</label>
-            <input id="swc-renew" type="date">
-          </div>
-          <div>
-            <label>ราคาต่อ license (บาท)</label>
-            <input id="swc-price" type="number" min="0" step="0.01" placeholder="ไม่บังคับ">
-          </div>
           <div class="swc-bundle-cell">
             <label class="swcat-active" style="margin-top:18px">
               <input type="checkbox" id="swc-bundle" onchange="renderSwcMembers()">
@@ -982,7 +970,7 @@
         <h3 style="margin:0">Software ที่ถือครอง แยกตาม BU</h3>
         <div class="sd-head-tools">
           <input id="sd-search" type="text" placeholder="ค้นหา Software / หมวด..." oninput="renderSwDashTable()">
-          <select id="sd-bu" onchange="renderSwDashTable()"><option value="">ทุก BU</option></select>
+          <select id="sd-bu" onchange="renderSwDashTable();loadSwRenewals()"><option value="">ทุก BU</option></select>
           <button class="btn btn-secondary btn-sm" onclick="exportSoftware(this)">⬇ Export Excel</button>
           <button class="btn btn-secondary btn-sm" onclick="exportSoftwareDeck(this)"
                   title="สไลด์สรุปสำหรับผู้บริหาร — ใช้ BU ที่เลือกไว้">📊 Presentation</button>
@@ -991,6 +979,17 @@
       </div>
       <p style="font-size:.75rem;color:#94a3b8;margin:0 0 10px">คลิกที่แถวเพื่อดูรายชื่อผู้ถือครอง</p>
       <div id="sd-table-wrap" style="overflow-x:auto"></div>
+    </div>
+
+    <!-- ล็อตที่ต้องต่ออายุ (จากล็อตการซื้อในคลัง Software) -->
+    <div class="dash-panel" style="margin-bottom:16px" id="sd-panel-renew">
+      <div class="sd-head">
+        <h3 style="margin:0">🔁 ต้องต่ออายุ <span id="sd-renew-sub" class="lot-sub"></span></h3>
+        <div class="sd-head-tools">
+          <button class="btn btn-secondary btn-sm" onclick="openSwCatalog()">📦 จัดการล็อตในคลัง</button>
+        </div>
+      </div>
+      <div id="sd-renew-wrap"></div>
     </div>
 
     <!-- แยกตามผู้ผลิต: BU → ฝ่าย → คน -->

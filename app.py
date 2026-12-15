@@ -304,6 +304,31 @@ def init_db():
     ''')
     _migrate_bu_seats(conn)
     conn.commit()
+    # ล็อตการซื้อ — ซื้อแต่ละครั้งหมดอายุไม่พร้อมกัน (software_bu_seats คำนวณจากตารางนี้)
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS software_lots (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            software_id  INTEGER NOT NULL,
+            bu_code      TEXT NOT NULL,
+            seats        INTEGER,
+            start_date   TEXT,
+            end_date     TEXT,
+            po_no        TEXT,
+            reseller     TEXT,
+            contact      TEXT,
+            unit_price   REAL,
+            auto_renew   INTEGER DEFAULT 0,
+            owner        TEXT,
+            status       TEXT DEFAULT 'active',     -- active / renewed / cancelled
+            renewed_from INTEGER,
+            note         TEXT,
+            created_at   TEXT DEFAULT (datetime('now','localtime')),
+            updated_at   TEXT DEFAULT (datetime('now','localtime'))
+        )
+    ''')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_lots_sw ON software_lots (software_id, bu_code)')
+    _migrate_lots(conn)
+    conn.commit()
     # ตาข่ายกันหลุด: ใครไม่ active แล้วแต่ยังถือ software อยู่ → ถอนคืนคลังตอนเริ่มระบบ
     _release_inactive_software(conn, reason='sweep: พนักงานไม่ active')
     conn.commit()
@@ -1528,34 +1553,262 @@ def _sync_catalog_seats(conn, cid):
                   prices.pop() if len(prices) == 1 else None, cid))   # {None} → None
 
 
-def _renew_date_error(d):
-    """วันต่ออายุต้องเป็น YYYY-MM-DD จริง (เคยมีพิมพ์ปีเกินเป็น 262027-03-10 แล้วหลุดเข้า DB)"""
-    renew = (d.get('renew_date') or '').strip()
-    if not renew:
-        return None
+# ─── ล็อตการซื้อ Software ──────────────────────────────────────────
+# ซื้อแต่ละครั้ง = 1 ล็อต (จำนวน + วันเริ่ม/หมด + PO ของตัวเอง) เพราะ software ตัวเดียวกัน
+# ซื้อคนละครั้งก็หมดไม่พร้อมกัน — software_bu_seats เป็นผลรวมที่คำนวณจากล็อตที่ยังใช้อยู่
+LOT_STATUS = ('active', 'renewed', 'cancelled')
+LOT_FIELDS = ('seats', 'start_date', 'end_date', 'po_no', 'reseller', 'contact',
+              'unit_price', 'auto_renew', 'owner', 'note')
+RENEW_WARN_DAYS = 90
+
+
+def _valid_iso(d):
     try:
-        if len(renew) != 10:
-            raise ValueError
-        date.fromisoformat(renew)
-    except ValueError:
-        return f'วันต่ออายุไม่ถูกต้อง: {renew} (ต้องเป็น ปี-เดือน-วัน เช่น 2027-03-18)'
-    return None
+        return len(d) == 10 and bool(date.fromisoformat(d))
+    except (TypeError, ValueError):
+        return False
 
 
-def _set_bu_seats(conn, cid, bu, d):
-    """บันทึกจำนวนซื้อ/วันต่ออายุ/ราคา ของ BU หนึ่ง (ว่างหมด = ลบแถวทิ้ง)"""
-    seats = _int_or_none(d.get('seats'))
-    renew = (d.get('renew_date') or '').strip() or None
-    price = _float_or_none(d.get('unit_price'))
-    if seats is None and renew is None and price is None:
+def _migrate_lots(conn):
+    """ครั้งแรกที่มีตารางล็อต: ยอดซื้อราย BU เดิม 1 แถว → 1 ล็อต"""
+    if conn.execute('SELECT 1 FROM software_lots LIMIT 1').fetchone():
+        return
+    for r in conn.execute('SELECT * FROM software_bu_seats').fetchall():
+        end, note = r['renew_date'], 'ย้ายจากข้อมูลจำนวนซื้อเดิม'
+        if end and not _valid_iso(end):
+            note += f' (วันหมดอายุเดิมผิดรูปแบบ: {end} — กรุณาแก้)'
+            end = None
+        conn.execute(
+            'INSERT INTO software_lots (software_id, bu_code, seats, end_date, unit_price, note) '
+            'VALUES (?,?,?,?,?,?)',
+            (r['software_id'], r['bu_code'], r['seats'], end, r['unit_price'], note))
+        _sync_bu_from_lots(conn, r['software_id'], r['bu_code'])
+
+
+def _sync_bu_from_lots(conn, cid, bu):
+    """ยอดซื้อ/วันต่ออายุ/ราคา ของ BU = ล็อตที่ยังใช้อยู่ (status=active) แล้วต่อไปที่ยอดรวมในคลัง"""
+    lots = conn.execute("SELECT seats, end_date, unit_price FROM software_lots "
+                        "WHERE software_id=? AND bu_code=? AND status='active'",
+                        (cid, bu)).fetchall()
+    if not lots:
         conn.execute('DELETE FROM software_bu_seats WHERE software_id=? AND bu_code=?', (cid, bu))
     else:
+        seats  = [l['seats'] for l in lots if l['seats'] is not None]
+        ends   = [l['end_date'] for l in lots if l['end_date']]
+        prices = {l['unit_price'] for l in lots}
         conn.execute(
             'INSERT INTO software_bu_seats (software_id, bu_code, seats, renew_date, unit_price) '
             'VALUES (?,?,?,?,?) ON CONFLICT(software_id, bu_code) DO UPDATE SET '
             'seats=excluded.seats, renew_date=excluded.renew_date, unit_price=excluded.unit_price',
-            (cid, bu, seats, renew, price))
+            (cid, bu, sum(seats) if seats else None, min(ends) if ends else None,
+             prices.pop() if len(prices) == 1 else None))
     _sync_catalog_seats(conn, cid)
+
+
+def _lot_payload(d, partial=False):
+    """ตรวจและแปลงข้อมูลล็อตจาก request — คืน (fields, error)"""
+    out = {}
+    for f in LOT_FIELDS:
+        if partial and f not in d:
+            continue
+        v = d.get(f)
+        if f == 'seats':
+            v = _int_or_none(v)
+            if v is not None and v < 0:
+                return None, 'จำนวนต้องไม่ติดลบ'
+        elif f == 'unit_price':
+            v = _float_or_none(v)
+        elif f == 'auto_renew':
+            v = 1 if v in (True, 1, '1', 'true', 'on') else 0
+        else:
+            v = (str(v).strip() if v is not None else '') or None
+        out[f] = v
+    for f, label in (('start_date', 'วันเริ่ม'), ('end_date', 'วันหมดอายุ')):
+        if out.get(f) and not _valid_iso(out[f]):
+            return None, f'{label}ไม่ถูกต้อง: {out[f]} (ต้องเป็น ปี-เดือน-วัน เช่น 2027-03-18)'
+    if out.get('start_date') and out.get('end_date') and out['end_date'] <= out['start_date']:
+        return None, 'วันหมดอายุต้องอยู่หลังวันเริ่ม'
+    return out, None
+
+
+def _lot_dict(r, today=None):
+    d = dict(r)
+    today = today or date.today()
+    d['days_left'] = ((date.fromisoformat(d['end_date']) - today).days
+                      if d.get('end_date') and _valid_iso(d['end_date']) else None)
+    return d
+
+
+@app.route('/api/software/lots', methods=['GET'])
+def software_lots_list():
+    """ล็อตการซื้อ ?software_id= ?bu= ?all=1 (รวมล็อตที่ต่ออายุแล้ว/ยกเลิก)"""
+    sql = '''SELECT l.*, c.name AS software, c.license_type
+             FROM software_lots l JOIN software_catalog c ON c.id = l.software_id WHERE 1=1'''
+    params = []
+    if request.args.get('software_id'):
+        sql += ' AND l.software_id=?'
+        params.append(int(request.args['software_id']))
+    if request.args.get('bu'):
+        sql += ' AND l.bu_code=?'
+        params.append(request.args['bu'].strip())
+    if request.args.get('all') != '1':
+        sql += " AND l.status='active'"
+    sql += " ORDER BY l.status='active' DESC, l.end_date IS NULL, l.end_date, l.bu_code"
+    conn = get_db()
+    rows = conn.execute(sql, params).fetchall()
+    conn.close()
+    today = date.today()
+    return jsonify([_lot_dict(r, today) for r in rows])
+
+
+@app.route('/api/software/lots', methods=['POST'])
+def software_lot_add():
+    d = request.json or {}
+    try:
+        cid = int(d.get('software_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'ต้องระบุ Software'}), 400
+    bu = (d.get('bu_code') or '').strip()
+    if not bu:
+        return jsonify({'error': 'ต้องระบุ BU'}), 400
+    f, err = _lot_payload(d)
+    if err:
+        return jsonify({'error': err}), 400
+    conn = get_db()
+    if not conn.execute('SELECT 1 FROM software_catalog WHERE id=?', (cid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ไม่พบ Software ในคลัง'}), 404
+    cols = ', '.join(f)
+    cur = conn.execute(
+        f'INSERT INTO software_lots (software_id, bu_code, {cols}) VALUES (?,?,{",".join("?" * len(f))})',
+        (cid, bu, *f.values()))
+    _sync_bu_from_lots(conn, cid, bu)
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True, 'id': cur.lastrowid})
+
+
+@app.route('/api/software/lots/<int:lid>', methods=['PUT'])
+def software_lot_update(lid):
+    d = request.json or {}
+    f, err = _lot_payload(d, partial=True)
+    if err:
+        return jsonify({'error': err}), 400
+    if 'status' in d:
+        if d['status'] not in LOT_STATUS:
+            return jsonify({'error': 'สถานะไม่ถูกต้อง'}), 400
+        f['status'] = d['status']
+    conn = get_db()
+    lot = conn.execute('SELECT * FROM software_lots WHERE id=?', (lid,)).fetchone()
+    if not lot:
+        conn.close()
+        return jsonify({'error': 'ไม่พบล็อต'}), 404
+    merged = {**dict(lot), **f}
+    if merged.get('start_date') and merged.get('end_date') and merged['end_date'] <= merged['start_date']:
+        conn.close()
+        return jsonify({'error': 'วันหมดอายุต้องอยู่หลังวันเริ่ม'}), 400
+    if f:
+        conn.execute(
+            f"UPDATE software_lots SET {', '.join(k + '=?' for k in f)}, "
+            "updated_at=datetime('now','localtime') WHERE id=?", (*f.values(), lid))
+    _sync_bu_from_lots(conn, lot['software_id'], lot['bu_code'])
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/software/lots/<int:lid>', methods=['DELETE'])
+def software_lot_delete(lid):
+    """ลบล็อตที่บันทึกผิด — ล็อตที่เคยใช้จริงให้ "ยกเลิก" แทน เพื่อเก็บประวัติ"""
+    conn = get_db()
+    lot = conn.execute('SELECT * FROM software_lots WHERE id=?', (lid,)).fetchone()
+    if not lot:
+        conn.close()
+        return jsonify({'error': 'ไม่พบล็อต'}), 404
+    if conn.execute('SELECT 1 FROM software_lots WHERE renewed_from=?', (lid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ล็อตนี้มีล็อตที่ต่ออายุต่อจากมัน — ลบไม่ได้'}), 409
+    conn.execute('DELETE FROM software_lots WHERE id=?', (lid,))
+    _sync_bu_from_lots(conn, lot['software_id'], lot['bu_code'])
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/software/lots/<int:lid>/renew', methods=['POST'])
+def software_lot_renew(lid):
+    """ต่ออายุ: สร้างล็อตใหม่ (ค่าตั้งต้นจากล็อตเดิม) แล้วปิดล็อตเดิมเป็น renewed"""
+    conn = get_db()
+    lot = conn.execute('SELECT * FROM software_lots WHERE id=?', (lid,)).fetchone()
+    if not lot:
+        conn.close()
+        return jsonify({'error': 'ไม่พบล็อต'}), 404
+    if lot['status'] != 'active':
+        conn.close()
+        return jsonify({'error': 'ล็อตนี้ต่ออายุหรือยกเลิกไปแล้ว'}), 409
+    body = request.json or {}
+    base = {k: lot[k] for k in LOT_FIELDS}
+    # รอบใหม่เริ่มวันที่รอบเดิมหมด · วันหมดรอบใหม่ต้องกรอกเอง (ห้ามคัดลอกของเดิม)
+    base.update(note=None, start_date=lot['end_date'], end_date=None)
+    f, err = _lot_payload({**base, **body})
+    if err:
+        conn.close()
+        return jsonify({'error': err}), 400
+    if not f.get('end_date'):
+        conn.close()
+        return jsonify({'error': 'ต้องระบุวันหมดอายุของรอบใหม่'}), 400
+    if lot['end_date'] and _valid_iso(lot['end_date']) and f['end_date'] <= lot['end_date']:
+        conn.close()
+        return jsonify({'error': f"วันหมดอายุรอบใหม่ต้องอยู่หลังรอบเดิม ({lot['end_date']})"}), 400
+    cur = conn.execute(
+        f'INSERT INTO software_lots (software_id, bu_code, renewed_from, {", ".join(f)}) '
+        f'VALUES (?,?,?,{",".join("?" * len(f))})',
+        (lot['software_id'], lot['bu_code'], lid, *f.values()))
+    conn.execute("UPDATE software_lots SET status='renewed', updated_at=datetime('now','localtime') "
+                 "WHERE id=?", (lid,))
+    _sync_bu_from_lots(conn, lot['software_id'], lot['bu_code'])
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True, 'id': cur.lastrowid})
+
+
+@app.route('/api/software/renewals', methods=['GET'])
+def software_renewals():
+    """ล็อตที่ต้องต่ออายุ: เลยกำหนด / ภายใน ?days= (ค่าปกติ 90) + ล็อตรายปีที่ยังไม่กรอกวันหมด"""
+    days = request.args.get('days', RENEW_WARN_DAYS, type=int)
+    bu   = (request.args.get('bu') or '').strip()
+    conn = get_db()
+    rows = conn.execute('''
+        SELECT l.*, c.name AS software, c.vendor, c.license_type
+        FROM software_lots l JOIN software_catalog c ON c.id = l.software_id
+        WHERE l.status = 'active' AND c.is_active = 1
+        ORDER BY l.end_date IS NULL, l.end_date, c.name COLLATE NOCASE''').fetchall()
+    conn.close()
+    today = date.today()
+    due, missing = [], []
+    for r in rows:
+        if bu and r['bu_code'] != bu:
+            continue
+        d = _lot_dict(r, today)
+        if d['days_left'] is None:
+            # ซื้อขาด/OEM/ฟรี ไม่มีวันหมดเป็นเรื่องปกติ — เตือนเฉพาะรายปี/ไม่ระบุประเภท
+            if r['license_type'] in ('subscription', '', None):
+                missing.append(d)
+        elif d['days_left'] <= days:
+            due.append(d)
+    cost = lambda ls: sum((l['seats'] or 0) * (l['unit_price'] or 0) for l in ls)
+    overdue = [l for l in due if l['days_left'] < 0]
+    soon30  = [l for l in due if 0 <= l['days_left'] <= 30]
+    later   = [l for l in due if l['days_left'] > 30]
+    return jsonify({
+        'days': days,
+        'overdue': overdue, 'within_30': soon30, 'within_days': later,
+        'missing_end_date': missing,
+        'summary': {'overdue': len(overdue), 'within_30': len(soon30), 'within_days': len(later),
+                    'missing_end_date': len(missing),
+                    'seats_due': sum(l['seats'] or 0 for l in due),
+                    'cost_due': round(cost(due), 2)},
+    })
 
 
 @app.route('/api/software/catalog', methods=['GET'])
@@ -1596,6 +1849,9 @@ def software_catalog_list():
     bu_seats = defaultdict(dict)
     for r in conn.execute('SELECT * FROM software_bu_seats'):
         bu_seats[r['software_id']][r['bu_code']] = dict(r)
+    lot_cnt = Counter(r['software_id'] for r in conn.execute(
+        "SELECT software_id FROM software_lots WHERE status='active'" + (' AND bu_code=?' if bu else ''),
+        (bu,) if bu else ()))
     conn.close()
 
     out = []
@@ -1612,6 +1868,7 @@ def software_catalog_list():
             d['seats']      = mine.get('seats')
             d['renew_date'] = mine.get('renew_date')
             d['unit_price'] = mine.get('unit_price')
+        d['lots'] = lot_cnt.get(r['id'], 0)
         d['holders'] = holders.get(r['id'], 0)
         d['covered'] = covered.get(r['id'], 0)
         d['used']    = d['holders'] - d['covered']      # จำนวนที่กิน seat จริง
@@ -1628,8 +1885,6 @@ def software_catalog_add():
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
-    if (err := _renew_date_error(d)):
-        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE',
@@ -1645,10 +1900,7 @@ def software_catalog_add():
          1 if d.get('is_bundle') else 0))
     new_id = cur.lastrowid
     _set_bundle_members(conn, new_id, d.get('members'))
-    # จำนวนซื้อเก็บราย BU — เพิ่มจากแท็บไหนก็เป็นของ BU นั้น
-    bu = (d.get('bu') or '').strip()
-    if bu:
-        _set_bu_seats(conn, new_id, bu, d)
+    # จำนวนซื้อ/วันหมดอายุ บันทึกเป็นล็อตการซื้อ (/api/software/lots) ไม่ใช่ที่ฟอร์มนี้
     conn.commit()
     conn.close()
     return jsonify({'ok': True, 'id': new_id, 'name': name})
@@ -1660,8 +1912,6 @@ def software_catalog_update(cid):
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
-    if (err := _renew_date_error(d)):
-        return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE AND id<>?',
@@ -1680,10 +1930,6 @@ def software_catalog_update(cid):
     if not cur.rowcount:
         conn.close()
         return jsonify({'error': 'ไม่พบรายการในคลัง'}), 404
-    # จำนวนซื้อ/วันต่ออายุ/ราคา แก้ได้เฉพาะในแท็บ BU (แท็บรวมเป็นผลรวม แก้ตรงไม่ได้)
-    bu = (d.get('bu') or '').strip()
-    if bu:
-        _set_bu_seats(conn, cid, bu, d)
     if 'members' in d:
         _set_bundle_members(conn, cid, d.get('members'))
     # ชื่อที่บันทึกไว้กับพนักงานเป็นสำเนา — เปลี่ยนชื่อในคลังต้องตามไปแก้ด้วย

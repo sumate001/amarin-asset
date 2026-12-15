@@ -1259,3 +1259,45 @@ tbody td { padding: 10px 14px; vertical-align: middle; }
 
 /* ยอดรายโปรแกรม: ตัวเลขหลัก = ซื้อแยก, ส่วนที่อยู่ใน All Apps แสดงจาง ๆ */
 .sv-prod-aa { margin-left: 4px; font-size: .68rem; color: #a78bfa; font-weight: 500; }
+
+/* ── ล็อตการซื้อ Software ── */
+.lot-btn { font-size: .7rem; padding: 3px 8px; border-radius: 6px; border: 1px solid #c7d2fe;
+           background: #eef2ff; color: #4338ca; cursor: pointer; white-space: nowrap; }
+.lot-btn.empty { background: #fff; color: #94a3b8; border-color: #e2e8f0; }
+.lot-panel { margin: -2px 0 10px 12px; padding: 10px 12px; border-left: 3px solid #c7d2fe;
+             background: #f8faff; border-radius: 0 8px 8px 0; }
+.lot-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .8rem; margin-bottom: 8px; }
+.lot-sub { font-size: .7rem; color: #94a3b8; font-weight: 400; }
+.lot-hist { font-size: .72rem; color: #64748b; display: flex; align-items: center; gap: 4px; }
+.lot-table { width: 100%; border-collapse: collapse; font-size: .76rem; }
+.lot-table th { text-align: left; font-size: .68rem; color: #64748b; font-weight: 700; padding: 5px 6px;
+                border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+.lot-table td { padding: 5px 6px; border-bottom: 1px solid #eef2f7; vertical-align: top; }
+.lot-past td { color: #94a3b8; }
+.lot-note-row td { font-size: .7rem; color: #64748b; border-bottom: 1px solid #eef2f7; padding-top: 0; }
+.lot-act { white-space: nowrap; text-align: right; }
+.lot-na { color: #cbd5e1; }
+.lot-tag { display: inline-block; font-size: .64rem; padding: 1px 6px; border-radius: 99px;
+           background: #f1f5f9; color: #64748b; margin-left: 4px; }
+.lot-due { font-size: .68rem; color: #64748b; margin-left: 4px; white-space: nowrap; }
+.lot-due.warn { color: #b45309; font-weight: 700; }
+.lot-due.soon { color: #dc2626; font-weight: 700; }
+.lot-due.over { color: #fff; background: #dc2626; padding: 1px 6px; border-radius: 99px; font-weight: 700; }
+.lot-empty { font-size: .78rem; color: #94a3b8; padding: 10px 4px; }
+.lot-form { margin-top: 10px; padding: 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; }
+.lot-form-title { font-size: .78rem; font-weight: 700; color: #334155; margin-bottom: 8px; }
+.lot-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.lot-form-grid label { display: block; font-size: .68rem; color: #64748b; margin-bottom: 2px; }
+.lot-form-grid input, .lot-form-grid select, .lot-form-row input[type="text"] {
+  width: 100%; padding: 5px 8px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: .78rem; }
+.lot-form-grid .lot-check { display: flex; align-items: center; gap: 6px; font-size: .74rem; color: #334155; margin-top: 4px; }
+.lot-form-grid .lot-check input { width: auto; }
+.lot-form-row { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
+.lot-form .req { color: #dc2626; }
+.lot-group { margin-bottom: 12px; }
+.lot-group-head { font-size: .78rem; font-weight: 700; padding: 4px 0; color: #334155; }
+.lot-group-head span { font-size: .7rem; background: #f1f5f9; border-radius: 99px; padding: 1px 8px; margin-left: 4px; }
+.lot-group.over .lot-group-head { color: #b91c1c; }
+.lot-group.soon .lot-group-head { color: #dc2626; }
+.lot-group.warn .lot-group-head { color: #b45309; }
+.lot-group.missing .lot-group-head { color: #64748b; }

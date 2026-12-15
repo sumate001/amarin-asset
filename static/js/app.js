@@ -1472,14 +1472,8 @@ function renderSwcBuTabs() {
             onclick="switchSwcBu(${jsq(b.bu_code)})" title="${esc(b.bu || '')}">
       ${b.bu_code ? esc(b.bu_code) : 'รวมทุก BU'}</button>`).join('');
   document.getElementById('swc-bu-note').innerHTML = swcBu
-    ? `กำลังดูของ <b>${esc(swcBu)}</b> — จำนวนที่ซื้อ / วันต่ออายุ / ราคา และยอดใช้ เป็นของ ${esc(swcBu)} เท่านั้น`
-    : 'ยอดรวมทุก BU — จำนวนที่ซื้อแก้ได้ในแท็บของแต่ละ BU';
-  // แท็บรวม: ช่องจำนวนซื้อเป็นผลรวม แก้ตรงไม่ได้
-  ['swc-seats', 'swc-renew', 'swc-price'].forEach(id => {
-    const el = document.getElementById(id);
-    el.disabled = !swcBu;
-    el.title = swcBu ? '' : 'เลือกแท็บ BU ก่อน แล้วกรอกจำนวนของ BU นั้น';
-  });
+    ? `กำลังดูของ <b>${esc(swcBu)}</b> — จำนวนที่ซื้อ / วันหมดอายุ / ราคา และยอดใช้ เป็นของ ${esc(swcBu)} เท่านั้น · บันทึกการซื้อแต่ละครั้งที่ปุ่ม 📦 ล็อต`
+    : 'ยอดรวมทุก BU — จำนวนที่ซื้อ/วันหมดอายุ คำนวณจากล็อตการซื้อ (ปุ่ม 📦 ล็อต ในแต่ละรายการ)';
 }
 
 async function switchSwcBu(bu) {
@@ -1557,6 +1551,8 @@ function renderSwCatalog() {
           </div>
           ${swSeatCellHtml(c)}
           <div class="action-btns">
+            <button class="lot-btn${c.lots ? '' : ' empty'}" onclick="toggleSwLots(${c.id}, this)"
+                    title="ล็อตการซื้อ — จำนวน / วันหมดอายุ / PO ของการซื้อแต่ละครั้ง">📦 ล็อต${c.lots ? ' ' + c.lots : ''}</button>
             <button class="icon-btn edit" onclick="startSwCatalogEdit(${c.id})" title="แก้ไข">✏️</button>
             <button class="icon-btn del" onclick="deleteSwCatalog(${c.id})"
                     title="${c.holders ? 'มีผู้ถือครองอยู่ — ลบไม่ได้' : 'ลบ'}">🗑️</button>
@@ -1581,9 +1577,6 @@ function startSwCatalogEdit(cid) {
   document.getElementById('swc-license').value  = c.license_type || '';
   document.getElementById('swc-note').value     = c.note || '';
   document.getElementById('swc-active').checked = c.is_active !== 0;
-  document.getElementById('swc-seats').value    = c.seats ?? '';
-  document.getElementById('swc-renew').value    = c.renew_date || '';
-  document.getElementById('swc-price').value    = c.unit_price ?? '';
   document.getElementById('swc-bundle').checked = !!c.is_bundle;
   swcMembers = new Set((c.members || []).map(m => m.id));
   swcMembersAll = false;
@@ -1598,8 +1591,7 @@ function startSwCatalogEdit(cid) {
 
 function cancelSwCatalogEdit() {
   swCatEditId = null;
-  ['swc-name', 'swc-category', 'swc-vendor', 'swc-note',
-   'swc-seats', 'swc-renew', 'swc-price'].forEach(id => {
+  ['swc-name', 'swc-category', 'swc-vendor', 'swc-note'].forEach(id => {
     document.getElementById(id).value = '';
   });
   document.getElementById('swc-license').value = '';
@@ -1622,20 +1614,11 @@ async function saveSwCatalog() {
     license_type: document.getElementById('swc-license').value,
     note:         document.getElementById('swc-note').value.trim(),
     is_active:    document.getElementById('swc-active').checked ? 1 : 0,
-    seats:        document.getElementById('swc-seats').value,
-    renew_date:   document.getElementById('swc-renew').value,
-    unit_price:   document.getElementById('swc-price').value,
     is_bundle:    document.getElementById('swc-bundle').checked ? 1 : 0,
   };
   // เลิกเป็นชุดรวม = ล้างรายการที่ครอบคลุมทิ้งด้วย
   body.members = body.is_bundle ? [...swcMembers] : [];
-  // จำนวนซื้อเป็นของแท็บ BU ที่เปิดอยู่ — แท็บรวมไม่ส่ง (ฝั่ง server ไม่แตะ)
-  if (swcBu) body.bu = swcBu;
-  else { delete body.seats; delete body.renew_date; delete body.unit_price; }
   if (!body.name) { swcSetError('กรุณาระบุชื่อ Software'); return; }
-  if (body.seats != null && body.seats !== '' && (!/^\d+$/.test(body.seats))) {
-    swcSetError('จำนวนที่ซื้อต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป'); return;
-  }
   if (body.is_bundle && !body.members.length) {
     swcSetError('ชุดรวมต้องเลือกโปรแกรมที่ครอบคลุมอย่างน้อย 1 ตัว'); return;
   }
@@ -1730,6 +1713,246 @@ function swRenewHtml(d) {
   if (days < 0)  return `<span style="color:#dc2626;font-weight:600">${txt} (เลยมา ${-days} วัน)</span>`;
   if (days < 60) return `<span style="color:#b45309;font-weight:600">${txt} (อีก ${days} วัน)</span>`;
   return txt;
+}
+
+// ==============================
+// ---- ล็อตการซื้อ Software ----
+// ซื้อแต่ละครั้ง = 1 ล็อต (จำนวน / วันเริ่ม-หมด / PO) — ยอดซื้อและวันหมดอายุในคลังคำนวณจากล็อต
+// ==============================
+
+let swLotOpen = null;        // software_id ที่กางแผงล็อตอยู่
+let swLotForm = null;        // { mode: 'add'|'edit'|'renew', lot }
+let swLotHistory = false;
+
+function swLotDaysHtml(l) {
+  if (l.days_left == null) return '';
+  if (l.days_left < 0)   return `<span class="lot-due over">เลยมา ${-l.days_left} วัน</span>`;
+  if (l.days_left <= 30) return `<span class="lot-due soon">อีก ${l.days_left} วัน</span>`;
+  if (l.days_left <= 90) return `<span class="lot-due warn">อีก ${l.days_left} วัน</span>`;
+  return `<span class="lot-due">อีก ${l.days_left} วัน</span>`;
+}
+
+async function toggleSwLots(cid, btn) {
+  const row = btn.closest('.swcat-row');
+  const open = row.nextElementSibling?.classList.contains('lot-panel');
+  document.querySelectorAll('#swcat-list .lot-panel').forEach(el => el.remove());
+  swLotForm = null;
+  if (open) { swLotOpen = null; return; }
+  swLotOpen = cid;
+  row.insertAdjacentHTML('afterend', '<div class="lot-panel"><div class="lot-empty">กำลังโหลด...</div></div>');
+  await renderSwLots();
+}
+
+async function renderSwLots() {
+  const panel = document.querySelector('#swcat-list .lot-panel');
+  if (!panel || !swLotOpen) return;
+  const c = swCatalog.find(x => x.id === swLotOpen) || {};
+  let lots;
+  try {
+    lots = await api(`/api/software/lots?software_id=${swLotOpen}&all=1` +
+                     (swcBu ? '&bu=' + encodeURIComponent(swcBu) : ''));
+  } catch (e) {
+    panel.innerHTML = '<div class="lot-empty">โหลดล็อตไม่สำเร็จ</div>';
+    return;
+  }
+  const active = lots.filter(l => l.status === 'active');
+  const past   = lots.filter(l => l.status !== 'active');
+  const shown  = swLotHistory ? lots : active;
+  const sub = c.license_type === 'subscription' || !c.license_type;
+  const money = v => v != null ? Number(v).toLocaleString('th-TH') : '';
+
+  panel.innerHTML = `
+    <div class="lot-head">
+      <b>ล็อตการซื้อ — ${esc(c.name || '')}</b>${swcBu ? ` <span class="lot-sub">· ${esc(swcBu)}</span>` : ' <span class="lot-sub">· ทุก BU</span>'}
+      <span class="lot-sub">· ใช้อยู่ ${active.length} ล็อต รวม ${active.reduce((n, l) => n + (l.seats || 0), 0).toLocaleString()} license</span>
+      <span style="flex:1"></span>
+      ${past.length ? `<label class="lot-hist"><input type="checkbox" ${swLotHistory ? 'checked' : ''}
+          onchange="swLotHistory=this.checked;renderSwLots()"> ประวัติ (${past.length})</label>` : ''}
+      <button class="btn btn-primary btn-sm" onclick="openSwLotForm('add')">+ เพิ่มล็อต</button>
+    </div>
+    ${shown.length ? `<div style="overflow-x:auto"><table class="lot-table">
+      <thead><tr>
+        <th>BU</th><th style="text-align:right">จำนวน</th><th>เริ่ม</th><th>หมดอายุ</th>
+        <th>PO / สัญญา</th><th>ผู้ขาย</th><th>ผู้รับผิดชอบ</th><th style="text-align:right">ราคา/license</th><th></th>
+      </tr></thead>
+      <tbody>${shown.map(l => `
+        <tr class="${l.status !== 'active' ? 'lot-past' : ''}">
+          <td><span class="bu-badge bu-${esc(l.bu_code)}">${esc(l.bu_code)}</span></td>
+          <td style="text-align:right;font-weight:700">${l.seats ?? '—'}</td>
+          <td>${l.start_date ? _dateFmt(l.start_date) : '<span class="lot-na">—</span>'}</td>
+          <td>${l.end_date ? `${_dateFmt(l.end_date)} ${l.status === 'active' ? swLotDaysHtml(l) : ''}`
+                : (l.status === 'active' && sub ? '<span class="lot-due over">ยังไม่กรอก</span>' : '<span class="lot-na">—</span>')}
+              ${l.auto_renew ? '<span class="lot-tag" title="ต่ออายุอัตโนมัติ — เช็กว่าถูกตัดเงินแล้ว">auto</span>' : ''}</td>
+          <td>${esc(l.po_no || '')}</td>
+          <td>${esc(l.reseller || '')}${l.contact ? `<div class="lot-sub">${esc(l.contact)}</div>` : ''}</td>
+          <td>${esc(l.owner || '')}</td>
+          <td style="text-align:right">${money(l.unit_price)}</td>
+          <td class="lot-act">${l.status === 'active' ? `
+            <button class="btn btn-secondary btn-sm" onclick="openSwLotForm('renew', ${l.id})" title="บันทึกรอบใหม่ แล้วปิดล็อตนี้">🔁 ต่ออายุ</button>
+            <button class="icon-btn edit" onclick="openSwLotForm('edit', ${l.id})" title="แก้ไข">✏️</button>
+            <button class="icon-btn" onclick="cancelSwLot(${l.id})" title="ยกเลิก (ไม่ต่ออายุ) — เก็บไว้ในประวัติ">⏹</button>
+            <button class="icon-btn del" onclick="deleteSwLot(${l.id})" title="ลบ (บันทึกผิด)">🗑️</button>`
+            : `<span class="lot-tag">${l.status === 'renewed' ? 'ต่ออายุแล้ว' : 'ยกเลิก'}</span>`}</td>
+        </tr>
+        ${l.note ? `<tr class="lot-note-row${l.status !== 'active' ? ' lot-past' : ''}"><td></td><td colspan="8">📝 ${esc(l.note)}</td></tr>` : ''}`).join('')}
+      </tbody></table></div>`
+    : `<div class="lot-empty">ยังไม่มีล็อต${swcBu ? 'ของ ' + esc(swcBu) : ''} — กด "+ เพิ่มล็อต" เพื่อบันทึกการซื้อแต่ละครั้ง</div>`}
+    <div id="lot-form-wrap">${swLotForm ? swLotFormHtml(lots) : ''}</div>`;
+  panel._lots = lots;
+}
+
+function openSwLotForm(mode, lid) {
+  const panel = document.querySelector('#swcat-list .lot-panel');
+  const lot = lid ? (panel._lots || []).find(l => l.id === lid) : null;
+  swLotForm = { mode, lot };
+  document.getElementById('lot-form-wrap').innerHTML = swLotFormHtml(panel._lots || []);
+  document.getElementById('lot-f-' + (mode === 'renew' ? 'end' : 'seats'))?.focus();
+}
+
+function _plusYear(d) {
+  if (!d) return '';
+  const x = new Date(d);
+  x.setFullYear(x.getFullYear() + 1);
+  return x.toISOString().slice(0, 10);
+}
+
+function swLotFormHtml() {
+  const { mode, lot } = swLotForm;
+  const v = mode === 'add' ? {} : { ...lot };
+  if (mode === 'renew') {
+    v.start_date = lot.end_date || '';
+    v.end_date   = _plusYear(lot.end_date);
+    v.po_no = ''; v.note = '';
+  }
+  const bus = swcBuList.map(b => b.bu_code);
+  const buField = mode === 'add'
+    ? `<select id="lot-f-bu">${bus.map(b => `<option ${b === (swcBu || '') ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`
+    : `<input value="${esc(lot.bu_code)}" disabled>`;
+  const title = { add: '+ เพิ่มล็อตใหม่', edit: '✏️ แก้ไขล็อต',
+                  renew: `🔁 ต่ออายุล็อต ${esc(lot.bu_code)} (หมด ${_dateFmt(lot.end_date)}) — บันทึกเป็นรอบใหม่` }[mode];
+  const f = (id, label, type, val, extra = '') =>
+    `<div><label>${label}</label><input id="lot-f-${id}" type="${type}" value="${esc(val ?? '')}" ${extra}></div>`;
+  return `
+    <div class="lot-form">
+      <div class="lot-form-title">${title}</div>
+      <div class="lot-form-grid">
+        <div><label>BU <span class="req">*</span></label>${buField}</div>
+        ${f('seats', 'จำนวน (license) <span class="req">*</span>', 'number', v.seats, 'min="0" step="1"')}
+        ${f('start', 'วันเริ่มสัญญา', 'date', v.start_date)}
+        ${f('end', 'วันหมดอายุ' + (mode === 'renew' ? ' <span class="req">*</span>' : ''), 'date', v.end_date)}
+        ${f('po', 'เลข PO / สัญญา', 'text', v.po_no, 'placeholder="เช่น PO-2026/123"')}
+        ${f('price', 'ราคาต่อ license (บาท)', 'number', v.unit_price, 'min="0" step="0.01"')}
+        ${f('reseller', 'ผู้ขาย / ตัวแทน', 'text', v.reseller)}
+        ${f('contact', 'ผู้ติดต่อ (ชื่อ / เบอร์ / email)', 'text', v.contact)}
+        ${f('owner', 'ผู้รับผิดชอบต่ออายุ', 'text', v.owner, 'placeholder="ชื่อคนที่ต้องตามเรื่อง"')}
+        <div><label>&nbsp;</label><label class="lot-check"><input id="lot-f-auto" type="checkbox" ${v.auto_renew ? 'checked' : ''}> ต่ออายุอัตโนมัติ (ตัดบัตร)</label></div>
+      </div>
+      <div class="lot-form-row">
+        <input id="lot-f-note" type="text" placeholder="หมายเหตุ (ไม่บังคับ)" value="${esc(v.note || '')}" style="flex:1">
+        <button class="btn btn-primary btn-sm" id="lot-f-save" onclick="saveSwLot()">${mode === 'renew' ? 'บันทึกการต่ออายุ' : 'บันทึก'}</button>
+        <button class="btn btn-secondary btn-sm" onclick="swLotForm=null;document.getElementById('lot-form-wrap').innerHTML=''">ยกเลิก</button>
+      </div>
+      <div id="lot-f-error" class="sw-error" style="display:none"></div>
+    </div>`;
+}
+
+async function saveSwLot() {
+  const { mode, lot } = swLotForm;
+  const g = id => document.getElementById('lot-f-' + id);
+  const body = {
+    seats: g('seats').value, start_date: g('start').value, end_date: g('end').value,
+    po_no: g('po').value.trim(), unit_price: g('price').value, reseller: g('reseller').value.trim(),
+    contact: g('contact').value.trim(), owner: g('owner').value.trim(),
+    auto_renew: g('auto').checked ? 1 : 0, note: g('note').value.trim(),
+  };
+  const err = msg => { const e = g('error'); e.textContent = msg; e.style.display = ''; };
+  if (body.seats === '' || !/^\d+$/.test(body.seats)) return err('กรุณาระบุจำนวนเป็นจำนวนเต็ม');
+  if (mode === 'renew' && !body.end_date) return err('กรุณาระบุวันหมดอายุของรอบใหม่');
+  if (body.start_date && body.end_date && body.end_date <= body.start_date) return err('วันหมดอายุต้องอยู่หลังวันเริ่ม');
+
+  g('save').disabled = true;
+  try {
+    if (mode === 'add') {
+      await api('/api/software/lots', 'POST', { ...body, software_id: swLotOpen, bu_code: g('bu').value });
+    } else if (mode === 'edit') {
+      await api(`/api/software/lots/${lot.id}`, 'PUT', body);
+    } else {
+      await api(`/api/software/lots/${lot.id}/renew`, 'POST', body);
+    }
+    showToast(mode === 'renew' ? 'บันทึกการต่ออายุแล้ว' : 'บันทึกล็อตแล้ว', 'success');
+    swLotForm = null;
+    await swLotRefresh();
+  } catch (e) {
+    err(e.error || 'บันทึกไม่สำเร็จ');
+    g('save').disabled = false;
+  }
+}
+
+async function cancelSwLot(lid) {
+  if (!confirm('ยกเลิกล็อตนี้ (ไม่ต่ออายุ)?\nล็อตจะไม่ถูกนับในจำนวนที่ซื้อ แต่ยังเก็บไว้ในประวัติ')) return;
+  try {
+    await api(`/api/software/lots/${lid}`, 'PUT', { status: 'cancelled' });
+    showToast('ยกเลิกล็อตแล้ว', 'success');
+    await swLotRefresh();
+  } catch (e) { showToast(e.error || 'ยกเลิกไม่สำเร็จ', 'error'); }
+}
+
+async function deleteSwLot(lid) {
+  if (!confirm('ลบล็อตนี้ถาวร? (ใช้เมื่อบันทึกผิดเท่านั้น — ถ้าไม่ต่ออายุให้กด ⏹ ยกเลิก)')) return;
+  try {
+    await api(`/api/software/lots/${lid}`, 'DELETE');
+    showToast('ลบล็อตแล้ว', 'success');
+    await swLotRefresh();
+  } catch (e) { showToast(e.error || 'ลบไม่สำเร็จ', 'error'); }
+}
+
+/** หลังแก้ล็อต: ยอดซื้อในคลังเปลี่ยน → โหลดคลังใหม่แล้วกางแผงเดิมไว้ */
+async function swLotRefresh() {
+  const cid = swLotOpen;
+  await loadSwCatalog(true);
+  swDash = swVendor = null;
+  const btn = document.querySelector(`#swcat-list .lot-btn[onclick^="toggleSwLots(${cid},"]`);
+  if (btn) { swLotOpen = null; await toggleSwLots(cid, btn); }
+}
+
+// ── การ์ด "ต้องต่ออายุ" ใน Dashboard บริหาร Software ──
+async function loadSwRenewals() {
+  const wrap = document.getElementById('sd-renew-wrap');
+  if (!wrap) return;
+  const bu = document.getElementById('sd-bu')?.value || '';
+  let d;
+  try {
+    d = await api('/api/software/renewals' + (bu ? '?bu=' + encodeURIComponent(bu) : ''));
+  } catch (e) {
+    wrap.innerHTML = '<div class="sw-empty">โหลดข้อมูลการต่ออายุไม่สำเร็จ</div>';
+    return;
+  }
+  const s = d.summary;
+  document.getElementById('sd-renew-sub').textContent =
+    `· ภายใน ${d.days} วัน${bu ? ' · ' + bu : ''}` +
+    (s.cost_due ? ` · งบโดยประมาณ ${Number(s.cost_due).toLocaleString('th-TH')} บาท` : '');
+
+  const table = (title, cls, rows) => !rows.length ? '' : `
+    <div class="lot-group ${cls}">
+      <div class="lot-group-head">${title} <span>${rows.length}</span></div>
+      <table class="lot-table"><tbody>${rows.map(l => `
+        <tr>
+          <td style="font-weight:600">${esc(l.software)}</td>
+          <td><span class="bu-badge bu-${esc(l.bu_code)}">${esc(l.bu_code)}</span></td>
+          <td style="text-align:right">${l.seats ?? '—'} license</td>
+          <td>${l.end_date ? _dateFmt(l.end_date) + ' ' + swLotDaysHtml(l) : '<span class="lot-due over">ยังไม่กรอกวันหมดอายุ</span>'}
+              ${l.auto_renew ? '<span class="lot-tag">auto</span>' : ''}</td>
+          <td>${esc(l.po_no || '')}</td>
+          <td>${esc(l.owner || '')}</td>
+          <td style="text-align:right">${l.unit_price && l.seats ? Number(l.unit_price * l.seats).toLocaleString('th-TH') + ' บาท' : ''}</td>
+        </tr>`).join('')}</tbody></table>
+    </div>`;
+
+  const html = table('⛔ เลยกำหนดแล้ว', 'over', d.overdue) +
+               table('🔴 ภายใน 30 วัน', 'soon', d.within_30) +
+               table(`🟠 ภายใน ${d.days} วัน`, 'warn', d.within_days) +
+               table('❔ รายปีแต่ยังไม่กรอกวันหมดอายุ', 'missing', d.missing_end_date);
+  wrap.innerHTML = html || `<div class="lot-empty">✅ ไม่มีล็อตที่ต้องต่ออายุภายใน ${d.days} วัน</div>`;
 }
 
 /** ตัวเลือกโปรแกรมที่ชุดรวมครอบคลุม — ตั้งต้นแสดงเฉพาะผู้ผลิตเดียวกัน */
@@ -2724,6 +2947,7 @@ async function loadSoftwareDashboard(force) {
 }
 
 function renderSwDash() {
+  loadSwRenewals();
   const s = swDash.summary;
   const pct = s.employees_active ? (s.employees_with / s.employees_active * 100) : 0;
 

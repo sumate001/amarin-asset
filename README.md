@@ -271,6 +271,18 @@ EDEVICE_LIST_URL  = 'http://www.amarin.intra/webappl/eDevice_ATV/Computer1.asp'
 | `type` | text | ประเภทเครื่อง |
 | `bu` | bu_code | Business Unit |
 
+### Software Lots (ล็อตการซื้อ)
+
+| Method | Endpoint | |
+|---|---|---|
+| GET | `/api/software/lots?software_id=&bu=&all=1` | ล็อต (all=1 รวมที่ต่ออายุแล้ว/ยกเลิก) |
+| POST | `/api/software/lots` | เพิ่มล็อต `{software_id, bu_code, seats, start_date, end_date, po_no, ...}` |
+| PUT / DELETE | `/api/software/lots/<id>` | แก้ / ลบ (ยกเลิก = PUT `{status:'cancelled'}`) |
+| POST | `/api/software/lots/<id>/renew` | ต่ออายุ → ล็อตใหม่ (ต้องมี `end_date`) + ปิดล็อตเดิม |
+| GET | `/api/software/renewals?days=90&bu=` | ล็อตที่ต้องต่ออายุ / ยังไม่กรอกวันหมด |
+
+`software_bu_seats` และ `software_catalog.seats/renew_date/unit_price` เป็นค่าที่คำนวณจากล็อต — อย่าเขียนตรง
+
 ### Sync
 
 | Method | Endpoint | คำอธิบาย |
