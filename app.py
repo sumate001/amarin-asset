@@ -3023,6 +3023,8 @@ def software_export():
     ?bu=AMTV,APUB → กรองเฉพาะ BU ที่ต้องการ (ว่าง = ทุก BU)
     ?vendor=Adobe → เฉพาะผู้ผลิตนั้น แล้วเพิ่มชีท ฝ่าย × Software และ รายคน × Software
                     (ตารางติ๊กว่าใครถือตัวไหน ใช้ทำรายงานต่อสัญญารายปี)
+    ?q=photoshop  → ค้นชื่อ / หมวด / ผู้ผลิต (ช่องค้นหาเดียวกับตารางบนหน้าจอ)
+    ชีทสรุปเรียงคอลัมน์และนับแบบเดียวกับตาราง "Software ที่ถือครอง แยกตาม BU"
     """
     from collections import defaultdict
     from openpyxl import Workbook
@@ -3031,9 +3033,14 @@ def software_export():
 
     bu_f   = [x.strip() for x in (request.args.get('bu') or '').split(',') if x.strip()]
     vendor = (request.args.get('vendor') or '').strip()
+    q      = (request.args.get('q') or '').strip().lower()
 
     conn = get_db()
     rows = [dict(r) for r in _software_rows(conn)]
+    renew_bu = defaultdict(dict)
+    for r in conn.execute('SELECT software_id, bu_code, renew_date FROM software_bu_seats '
+                          'WHERE renew_date IS NOT NULL AND renew_date <> ""'):
+        renew_bu[r['software_id']][r['bu_code']] = r['renew_date']
     # โปรแกรมที่อยู่ในชุดรวมที่คนนั้นถือ → ไม่นับเป็น license (ชุดรวมนับ 1)
     cover = _emp_covered(conn)
     for r in rows:
@@ -3054,6 +3061,10 @@ def software_export():
     if vendor:
         rows   = [r for r in rows if _vendor_of(r).lower() == vendor.lower()]
         unused = [c for c in unused if _vendor_of(c).lower() == vendor.lower()]
+    if q:
+        hit = lambda r: any(q in (r.get(k) or '').lower() for k in ('name', 'category', 'vendor'))
+        rows   = [r for r in rows if hit(r)]
+        unused = [c for c in unused if hit(c)]
 
     LIC = {'subscription': 'รายปี', 'perpetual': 'ซื้อขาด',
            'oem': 'ติดมากับเครื่อง', 'free': 'ฟรี'}
@@ -3089,16 +3100,44 @@ def software_export():
         else:
             cnt[(r['name'], bu_of(r))] += 1
     n_lic = sum(1 for r in rows if not r['in_bundle'])
+    inactive = defaultdict(int)
+    for r in rows:
+        if not r['in_bundle'] and r['status'] and r['status'] != 'active':
+            inactive[r['name']] += 1
     sw_keys = sorted({r['name'] for r in rows},
                      key=lambda n: (-sum(cnt[(n, b)] for b in bu_cols), -cov[n], n.lower()))
+    if bu_f:
+        # เหมือนตารางบนหน้าจอ: เลือก BU แล้วแสดงเฉพาะ Software ที่ BU นั้นถืออยู่จริง
+        sw_keys = [n for n in sw_keys if any(cnt[(n, b)] for b in bu_cols)]
     meta = {r['name']: r for r in rows}
+
+    def expiry_of(m):
+        """เลือก BU = วันหมดอายุของ BU นั้น (หลาย BU = ใกล้สุด) · ทุก BU = ใกล้สุดของทุก BU"""
+        by_bu = renew_bu.get(m['software_id'], {})
+        dates = [d for b, d in by_bu.items() if not bu_f or b in bu_f]
+        if not dates:
+            return '', None
+        d = min(dates)
+        try:
+            if len(d) != 10:
+                raise ValueError
+            left = (date.fromisoformat(d) - date.today()).days
+        except ValueError:
+            return f'⚠ {d} (รูปแบบวันที่ผิด)', 'DC2626'
+        txt = date.fromisoformat(d).strftime('%d/%m/%Y')
+        if left < 0:
+            return f'{txt} (หมดแล้ว {-left} วัน)', 'DC2626'
+        if left <= 90:
+            return f'{txt} (อีก {left} วัน)', 'B45309'
+        return txt, None
 
     ws.append([('สรุป Software ที่พนักงานถือครอง' if not vendor
                 else f'สรุป Software ของ {vendor} ที่พนักงานถือครอง')])
     ws['A1'].font = Font(bold=True, size=13)
     ws.append(['ตัวกรอง: ' + ' · '.join(filter(None, [
         'BU: ' + ', '.join(bu_f) if bu_f else 'ทุก BU',
-        'ผู้ผลิต: ' + vendor if vendor else None]))])
+        'ผู้ผลิต: ' + vendor if vendor else None,
+        f'ค้นหา: "{q}"' if q else None]))])
     ws['A2'].font = Font(size=9, color='64748B')
     ws.append(['ออกรายงานเมื่อ ' + datetime.now().strftime('%d/%m/%Y %H:%M น.') +
                '  ·  รวม %d license (ชุดรวม All Apps นับ 1 ไม่นับโปรแกรมข้างใน)' % n_lic])
@@ -3127,36 +3166,46 @@ def software_export():
                f'เหลือ {seats - used}' if seats > used else 'พอดี')
 
     head_row = ws.max_row + 1
-    ncol = 7 + len(bu_cols)
-    ws.append(['Software', 'หมวด', 'ลิขสิทธิ์'] + bu_cols +
-              ['รวม (ใช้)', 'ซื้อไว้', 'เหลือ / เกิน', 'ใช้ในชุดรวม (ไม่นับ)'])
+    ncol = 9 + len(bu_cols)
+    c_diff = 7 + len(bu_cols)
+    ws.append(['Software', 'หมวด', 'ลิขสิทธิ์', 'หมดอายุ'] + bu_cols +
+              ['รวม (ใช้)', '⚠ ถือโดยคนไม่ Active', 'ซื้อไว้', 'เหลือ / เกิน',
+               'ใช้ในชุดรวม (ไม่นับ)'])
     style_header(ws, ncol, head_row)
     for n in sw_keys:
         m = meta[n]
         used  = sum(cnt[(n, b)] for b in bu_cols)
         seats = seats_of.get(n)
+        exp, exp_color = expiry_of(m)
         ws.append([n + (' [ชุดรวม]' if m['is_bundle'] else ''), m['category'] or '',
-                   LIC.get(m['license_type'], m['license_type'] or '')] +
+                   LIC.get(m['license_type'], m['license_type'] or ''), exp] +
                   [cnt[(n, b)] or '' for b in bu_cols] +
-                  [used, '' if seats is None else seats, seat_diff(seats, used), cov[n] or ''])
-        if str(ws.cell(row=ws.max_row, column=ncol - 1).value).startswith('เกิน'):
-            ws.cell(row=ws.max_row, column=ncol - 1).font = Font(bold=True, color='DC2626')
+                  [used, inactive[n] or '', '' if seats is None else seats,
+                   seat_diff(seats, used), cov[n] or ''])
+        if exp_color:
+            ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color=exp_color)
+        if inactive[n]:
+            ws.cell(row=ws.max_row, column=6 + len(bu_cols)).font = Font(bold=True, color='B45309')
+        if str(ws.cell(row=ws.max_row, column=c_diff).value).startswith('เกิน'):
+            ws.cell(row=ws.max_row, column=c_diff).font = Font(bold=True, color='DC2626')
     total_row = ws.max_row + 1
     seat_known = [seats_of[n] for n in sw_keys if seats_of.get(n) is not None]
-    ws.append(['รวมทุก Software', '', ''] +
+    ws.append(['รวมทุก Software', '', '', ''] +
               [sum(cnt[(n, b)] for n in sw_keys) for b in bu_cols] +
-              [n_lic, sum(seat_known) if seat_known else '',
+              [sum(sum(cnt[(n, b)] for b in bu_cols) for n in sw_keys),
+               sum(inactive[n] for n in sw_keys) or '',
+               sum(seat_known) if seat_known else '',
                f'ระบุจำนวนซื้อแล้ว {len(seat_known)}/{len(sw_keys)} รายการ',
-               sum(cov.values()) or ''])
+               sum(cov[n] for n in sw_keys) or ''])
     for c in range(1, ncol + 1):
         ws.cell(row=total_row, column=c).font = Font(bold=True)
         ws.cell(row=total_row, column=c).fill = SUBFIL
     for row in ws.iter_rows(min_row=head_row, max_row=total_row, max_col=ncol):
         for cell in row:
             cell.border = BORDER
-            if cell.column > 3:
+            if cell.column > 4:
                 cell.alignment = Alignment(horizontal='right')
-    ws.freeze_panes = ws.cell(row=head_row + 1, column=4)
+    ws.freeze_panes = ws.cell(row=head_row + 1, column=5)
     autosize(ws)
 
     # ── ชีท 2: รายการรายใบ ────────────────────────────────────────

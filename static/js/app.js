@@ -3306,8 +3306,13 @@ function exportSoftwareDeck(btn) {
 }
 
 function exportSoftware(btn) {
+  // ตัวกรองเดียวกับตาราง "Software ที่ถือครอง แยกตาม BU" — ไฟล์ต้องตรงกับที่เห็น
+  const params = new URLSearchParams();
   const bu = document.getElementById('sd-bu').value;
-  _downloadXlsx(btn, '/api/software/export' + (bu ? '?bu=' + encodeURIComponent(bu) : ''),
+  const q  = (document.getElementById('sd-search').value || '').trim();
+  if (bu) params.set('bu', bu);
+  if (q)  params.set('q', q);
+  _downloadXlsx(btn, '/api/software/export' + (params.toString() ? '?' + params : ''),
                 'software.xlsx');
 }
 
