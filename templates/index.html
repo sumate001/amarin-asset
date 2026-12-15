@@ -610,6 +610,31 @@
               <option value="free">ฟรี / Freeware</option>
             </select>
           </div>
+          <!-- ล็อตแรก: แสดงเฉพาะตอนเพิ่มใหม่ (แก้ไขรายการเดิม → ปุ่ม 📦 ล็อต) -->
+          <div class="swc-lot1">
+            <label>BU ที่ซื้อ</label>
+            <select id="swc-lot-bu"></select>
+          </div>
+          <div class="swc-lot1">
+            <label>จำนวนที่ซื้อ (license)</label>
+            <input id="swc-lot-seats" type="number" min="0" step="1" placeholder="ยังไม่ระบุ">
+          </div>
+          <div class="swc-lot1">
+            <label>วันเริ่มสัญญา</label>
+            <input id="swc-lot-start" type="date">
+          </div>
+          <div class="swc-lot1">
+            <label>วันหมดอายุ / ต่ออายุ</label>
+            <input id="swc-lot-end" type="date">
+          </div>
+          <div class="swc-lot1">
+            <label>ราคาต่อ license (บาท)</label>
+            <input id="swc-lot-price" type="number" min="0" step="0.01" placeholder="ไม่บังคับ">
+          </div>
+          <div class="swc-lot1">
+            <label>เลข PO / สัญญา</label>
+            <input id="swc-lot-po" type="text" placeholder="ไม่บังคับ">
+          </div>
           <div class="swc-bundle-cell">
             <label class="swcat-active" style="margin-top:18px">
               <input type="checkbox" id="swc-bundle" onchange="renderSwcMembers()">

@@ -1474,6 +1474,10 @@ function renderSwcBuTabs() {
   document.getElementById('swc-bu-note').innerHTML = swcBu
     ? `กำลังดูของ <b>${esc(swcBu)}</b> — จำนวนที่ซื้อ / วันหมดอายุ / ราคา และยอดใช้ เป็นของ ${esc(swcBu)} เท่านั้น · บันทึกการซื้อแต่ละครั้งที่ปุ่ม 📦 ล็อต`
     : 'ยอดรวมทุก BU — จำนวนที่ซื้อ/วันหมดอายุ คำนวณจากล็อตการซื้อ (ปุ่ม 📦 ล็อต ในแต่ละรายการ)';
+  // รายชื่อ BU โหลดเสร็จหลังฟอร์มถูกล้าง → เติม dropdown BU ของล็อตแรกที่นี่ (ตั้งตามแท็บที่เปิด)
+  const sel = document.getElementById('swc-lot-bu');
+  sel.innerHTML = swcBuList.map(b =>
+    `<option value="${esc(b.bu_code)}" ${b.bu_code === swcBu ? 'selected' : ''}>${esc(b.bu_code)}</option>`).join('');
 }
 
 async function switchSwcBu(bu) {
@@ -1582,6 +1586,7 @@ function startSwCatalogEdit(cid) {
   swcMembersAll = false;
   renderSwcMembers();
   document.getElementById('swc-active-wrap').style.display = '';
+  swcLotFieldsShow(false);
   document.getElementById('swc-save-btn').textContent = 'บันทึก';
   document.getElementById('swc-cancel-btn').style.display = '';
   swcSetError('');
@@ -1601,9 +1606,18 @@ function cancelSwCatalogEdit() {
   renderSwcMembers();
   document.getElementById('swc-active').checked = true;
   document.getElementById('swc-active-wrap').style.display = 'none';
+  swcLotFieldsShow(true);
   document.getElementById('swc-save-btn').textContent = 'เพิ่มเข้าคลัง';
   document.getElementById('swc-cancel-btn').style.display = 'none';
   swcSetError('');
+}
+
+/** ช่องล็อตแรกในฟอร์มคลัง — ตอนเพิ่มใหม่เท่านั้น (รายการเดิมมีหลายล็อต แก้ที่ 📦 ล็อต) */
+function swcLotFieldsShow(on) {
+  document.querySelectorAll('.swc-lot1').forEach(el => el.style.display = on ? '' : 'none');
+  ['swc-lot-seats', 'swc-lot-start', 'swc-lot-end', 'swc-lot-price', 'swc-lot-po']
+    .forEach(id => { document.getElementById(id).value = ''; });
+  if (swcBu) document.getElementById('swc-lot-bu').value = swcBu;
 }
 
 async function saveSwCatalog() {
@@ -1619,6 +1633,16 @@ async function saveSwCatalog() {
   // เลิกเป็นชุดรวม = ล้างรายการที่ครอบคลุมทิ้งด้วย
   body.members = body.is_bundle ? [...swcMembers] : [];
   if (!body.name) { swcSetError('กรุณาระบุชื่อ Software'); return; }
+  if (!swCatEditId) {
+    const g = id => document.getElementById('swc-lot-' + id).value.trim();
+    const lot = { bu_code: g('bu'), seats: g('seats'), start_date: g('start'), end_date: g('end'),
+                  unit_price: g('price'), po_no: g('po') };
+    if (lot.seats || lot.end_date || lot.start_date || lot.unit_price || lot.po_no) {
+      if (lot.seats && !/^\d+$/.test(lot.seats)) { swcSetError('จำนวนที่ซื้อต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป'); return; }
+      if (lot.start_date && lot.end_date && lot.end_date <= lot.start_date) { swcSetError('วันหมดอายุต้องอยู่หลังวันเริ่ม'); return; }
+      body.lot = lot;
+    }
+  }
   if (body.is_bundle && !body.members.length) {
     swcSetError('ชุดรวมต้องเลือกโปรแกรมที่ครอบคลุมอย่างน้อย 1 ตัว'); return;
   }

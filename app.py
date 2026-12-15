@@ -1885,6 +1885,15 @@ def software_catalog_add():
     name = (d.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'ต้องระบุชื่อ Software'}), 400
+    # ล็อตแรก (ไม่บังคับ) — กรอกจำนวน/วันหมดอายุมาพร้อมตอนเพิ่มเข้าคลัง
+    lot, lot_bu = d.get('lot') or None, ''
+    if lot:
+        lot_bu = (lot.get('bu_code') or '').strip()
+        if not lot_bu:
+            return jsonify({'error': 'ระบุจำนวน/วันหมดอายุแล้ว ต้องเลือก BU ด้วย'}), 400
+        lot, err = _lot_payload(lot)
+        if err:
+            return jsonify({'error': err}), 400
 
     conn = get_db()
     if conn.execute('SELECT id FROM software_catalog WHERE name=? COLLATE NOCASE',
@@ -1900,7 +1909,11 @@ def software_catalog_add():
          1 if d.get('is_bundle') else 0))
     new_id = cur.lastrowid
     _set_bundle_members(conn, new_id, d.get('members'))
-    # จำนวนซื้อ/วันหมดอายุ บันทึกเป็นล็อตการซื้อ (/api/software/lots) ไม่ใช่ที่ฟอร์มนี้
+    if lot:
+        conn.execute(
+            f'INSERT INTO software_lots (software_id, bu_code, {", ".join(lot)}) '
+            f'VALUES (?,?,{",".join("?" * len(lot))})', (new_id, lot_bu, *lot.values()))
+        _sync_bu_from_lots(conn, new_id, lot_bu)
     conn.commit()
     conn.close()
     return jsonify({'ok': True, 'id': new_id, 'name': name})
