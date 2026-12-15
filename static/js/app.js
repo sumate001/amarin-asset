@@ -3039,7 +3039,6 @@ function renderSwDashTable() {
     : `<table class="sd-table" style="width:100%;border-collapse:collapse">
       <thead><tr style="background:#f8fafc;border-bottom:2px solid #e2e8f0">
         <th style="${TH}">Software</th>
-        <th style="${TH}">หมวด</th>
         <th style="${TH}">ลิขสิทธิ์</th>
         <th style="${TH}" title="${bu ? 'วันหมดอายุของ ' + esc(bu) : 'วันหมดอายุที่ใกล้สุดของทุก BU — ชี้ดูราย BU'}">หมดอายุ</th>
         ${cols.map(c => `<th style="${TH};text-align:right">${esc(c)}</th>`).join('')}
@@ -3056,7 +3055,6 @@ function renderSwDashTable() {
               ${r.is_active === 0 ? '<span class="sw-off">ปิดใช้งานในคลัง</span>' : ''}
               ${r.covered ? `<span class="sd-covered" title="คนที่ถือชุดรวมอยู่แล้ว ใช้ตัวนี้ได้โดยไม่ต้องซื้อแยก — ไม่นับในตัวเลข">+${r.covered.toLocaleString()} ใช้ในชุดรวม</span>` : ''}
             </td>
-            <td style="${TD};color:#64748b">${esc(r.category) || '—'}</td>
             <td style="${TD};color:#64748b">${SW_LICENSE_LABEL[r.license_type] || '—'}</td>
             <td style="${TD};font-size:.78rem">${swExpiryCell(r, bu)}</td>
             ${cols.map(c => `<td style="${TD};text-align:right;color:#475569">${r.by_bu[c] || '<span style="color:#e2e8f0">—</span>'}</td>`).join('')}
@@ -3066,7 +3064,7 @@ function renderSwDashTable() {
           </tr>`).join('')}
       </tbody>
       <tfoot><tr style="background:#f8fafc;border-top:2px solid #e2e8f0;font-weight:700">
-        <td style="${TD}">รวม ${rows.length} รายการ</td><td style="${TD}"></td><td style="${TD}"></td><td style="${TD}"></td>
+        <td style="${TD}">รวม ${rows.length} รายการ</td><td style="${TD}"></td><td style="${TD}"></td>
         ${cols.map(c => `<td style="${TD};text-align:right">${rows.reduce((n, r) => n + (r.by_bu[c] || 0), 0).toLocaleString()}</td>`).join('')}
         <td style="${TD};text-align:right;color:#7e22ce">${grand.toLocaleString()}</td>
         <td style="${TD};text-align:right;color:#0f766e" title="ผลรวมเฉพาะรายการที่บันทึกล็อตแล้ว ${stockKnown.length}/${rows.length}">${stockKnown.length ? stockTotal.toLocaleString() : '—'}</td>
