@@ -3012,6 +3012,24 @@ function renderSwDashTable() {
   rows = rows.slice().sort((a, b) => tot(b) - tot(a) || (b.covered || 0) - (a.covered || 0) ||
                                      a.name.localeCompare(b.name));
   const grand = rows.reduce((n, r) => n + tot(r), 0);
+  // license ในคลัง (ซื้อไว้) — เลือก BU = ของ BU นั้น, ทุก BU = ผลรวม · null = ยังไม่มีล็อต
+  const stock = r => {
+    const by = r.seats_by_bu || {};
+    if (bu) return by[bu] ?? null;
+    const v = Object.values(by);
+    return v.length ? v.reduce((a, b) => a + b, 0) : null;
+  };
+  const stockCell = r => {
+    const s = stock(r);
+    if (s == null) return '<span style="color:#cbd5e1" title="ยังไม่ได้บันทึกล็อตการซื้อ">—</span>';
+    const d = s - tot(r);
+    const sub = d < 0 ? `<div style="font-size:.68rem;color:#dc2626;font-weight:700">เกิน ${-d}</div>`
+              : d > 0 ? `<div style="font-size:.68rem;color:#15803d">เหลือ ${d}</div>`
+              : '<div style="font-size:.68rem;color:#94a3b8">พอดี</div>';
+    return `<b>${s.toLocaleString()}</b>${sub}`;
+  };
+  const stockKnown = rows.filter(r => stock(r) != null);
+  const stockTotal = stockKnown.reduce((n, r) => n + stock(r), 0);
 
   const TH = 'padding:8px 10px;text-align:left;font-size:.74rem;font-weight:700;color:#475569;white-space:nowrap';
   const TD = 'padding:7px 10px;font-size:.82rem;border-bottom:1px solid #f8fafc';
@@ -3026,6 +3044,7 @@ function renderSwDashTable() {
         <th style="${TH}" title="${bu ? 'วันหมดอายุของ ' + esc(bu) : 'วันหมดอายุที่ใกล้สุดของทุก BU — ชี้ดูราย BU'}">หมดอายุ</th>
         ${cols.map(c => `<th style="${TH};text-align:right">${esc(c)}</th>`).join('')}
         <th style="${TH};text-align:right">รวม</th>
+        <th style="${TH};text-align:right" title="จำนวน license ที่ซื้อไว้${bu ? 'ของ ' + esc(bu) : 'ทุก BU'} (จากล็อตการซื้อที่ยังใช้อยู่)">ในคลัง</th>
         <th style="${TH};text-align:right" title="ถือโดยพนักงานที่ไม่ Active">⚠️</th>
       </tr></thead>
       <tbody>
@@ -3042,6 +3061,7 @@ function renderSwDashTable() {
             <td style="${TD};font-size:.78rem">${swExpiryCell(r, bu)}</td>
             ${cols.map(c => `<td style="${TD};text-align:right;color:#475569">${r.by_bu[c] || '<span style="color:#e2e8f0">—</span>'}</td>`).join('')}
             <td style="${TD};text-align:right;font-weight:800;color:#7e22ce">${tot(r).toLocaleString()}</td>
+            <td style="${TD};text-align:right;color:#0f766e">${stockCell(r)}</td>
             <td style="${TD};text-align:right">${r.inactive ? `<span class="sd-warn">${r.inactive}</span>` : ''}</td>
           </tr>`).join('')}
       </tbody>
@@ -3049,6 +3069,7 @@ function renderSwDashTable() {
         <td style="${TD}">รวม ${rows.length} รายการ</td><td style="${TD}"></td><td style="${TD}"></td><td style="${TD}"></td>
         ${cols.map(c => `<td style="${TD};text-align:right">${rows.reduce((n, r) => n + (r.by_bu[c] || 0), 0).toLocaleString()}</td>`).join('')}
         <td style="${TD};text-align:right;color:#7e22ce">${grand.toLocaleString()}</td>
+        <td style="${TD};text-align:right;color:#0f766e" title="ผลรวมเฉพาะรายการที่บันทึกล็อตแล้ว ${stockKnown.length}/${rows.length}">${stockKnown.length ? stockTotal.toLocaleString() : '—'}</td>
         <td style="${TD}"></td>
       </tr></tfoot>
     </table>`;

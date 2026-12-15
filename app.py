@@ -2886,6 +2886,11 @@ def dashboard_software():
                           'WHERE renew_date IS NOT NULL AND renew_date <> ""'):
         renew_by_sw[r['software_id']][r['bu_code']] = r['renew_date']
     renew_of = {c['id']: c['renew_date'] for c in catalog}
+    # จำนวน license ในคลัง (ซื้อไว้) — software_bu_seats คำนวณจากล็อตที่ยังใช้อยู่
+    seats_by_sw = defaultdict(dict)
+    for r in conn.execute('SELECT software_id, bu_code, seats FROM software_bu_seats '
+                          'WHERE seats IS NOT NULL'):
+        seats_by_sw[r['software_id']][r['bu_code']] = r['seats']
     members = _bundle_map(conn)
     cover   = _emp_covered(conn, members)
     names   = {c['id']: c['name'] for c in catalog}
@@ -2919,7 +2924,8 @@ def dashboard_software():
                               'is_active': r['is_active'], 'is_bundle': r['is_bundle'],
                               # วันหมดอายุ: renew_date = ใกล้สุดของทุก BU, renew_by_bu = ราย BU
                               'renew_date': renew_of.get(r['software_id']),
-                              'renew_by_bu': renew_by_sw.get(r['software_id'], {})})
+                              'renew_by_bu': renew_by_sw.get(r['software_id'], {}),
+                              'seats_by_bu': seats_by_sw.get(r['software_id'], {})})
         if r['emp_id'] is not None:
             holders.add(r['emp_id'])
             per_bu[bu_of(r)]['emps'].add(r['emp_id'])
@@ -3414,8 +3420,9 @@ def software_export():
     head_row = ws.max_row + 1
     ncol = 9 + len(bu_cols)
     c_diff = 7 + len(bu_cols)
+    c_inact = 8 + len(bu_cols)
     ws.append(['Software', 'หมวด', 'ลิขสิทธิ์', 'หมดอายุ'] + bu_cols +
-              ['รวม (ใช้)', '⚠ ถือโดยคนไม่ Active', 'ซื้อไว้', 'เหลือ / เกิน',
+              ['รวม (ใช้)', 'ในคลัง (ซื้อไว้)', 'เหลือ / เกิน', '⚠ ถือโดยคนไม่ Active',
                'ใช้ในชุดรวม (ไม่นับ)'])
     style_header(ws, ncol, head_row)
     for n in sw_keys:
@@ -3426,12 +3433,12 @@ def software_export():
         ws.append([n + (' [ชุดรวม]' if m['is_bundle'] else ''), m['category'] or '',
                    LIC.get(m['license_type'], m['license_type'] or ''), exp] +
                   [cnt[(n, b)] or '' for b in bu_cols] +
-                  [used, inactive[n] or '', '' if seats is None else seats,
-                   seat_diff(seats, used), cov[n] or ''])
+                  [used, '' if seats is None else seats, seat_diff(seats, used),
+                   inactive[n] or '', cov[n] or ''])
         if exp_color:
             ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color=exp_color)
         if inactive[n]:
-            ws.cell(row=ws.max_row, column=6 + len(bu_cols)).font = Font(bold=True, color='B45309')
+            ws.cell(row=ws.max_row, column=c_inact).font = Font(bold=True, color='B45309')
         if str(ws.cell(row=ws.max_row, column=c_diff).value).startswith('เกิน'):
             ws.cell(row=ws.max_row, column=c_diff).font = Font(bold=True, color='DC2626')
     total_row = ws.max_row + 1
@@ -3439,9 +3446,9 @@ def software_export():
     ws.append(['รวมทุก Software', '', '', ''] +
               [sum(cnt[(n, b)] for n in sw_keys) for b in bu_cols] +
               [sum(sum(cnt[(n, b)] for b in bu_cols) for n in sw_keys),
-               sum(inactive[n] for n in sw_keys) or '',
                sum(seat_known) if seat_known else '',
-               f'ระบุจำนวนซื้อแล้ว {len(seat_known)}/{len(sw_keys)} รายการ',
+               f'บันทึกล็อตแล้ว {len(seat_known)}/{len(sw_keys)} รายการ',
+               sum(inactive[n] for n in sw_keys) or '',
                sum(cov[n] for n in sw_keys) or ''])
     for c in range(1, ncol + 1):
         ws.cell(row=total_row, column=c).font = Font(bold=True)
