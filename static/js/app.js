@@ -1828,8 +1828,9 @@ function swLotFormHtml() {
   const buField = mode === 'add'
     ? `<select id="lot-f-bu">${bus.map(b => `<option ${b === (swcBu || '') ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`
     : `<input value="${esc(lot.bu_code)}" disabled>`;
-  const title = { add: '+ เพิ่มล็อตใหม่', edit: '✏️ แก้ไขล็อต',
-                  renew: `🔁 ต่ออายุล็อต ${esc(lot.bu_code)} (หมด ${_dateFmt(lot.end_date)}) — บันทึกเป็นรอบใหม่` }[mode];
+  const title = mode === 'add'  ? '+ เพิ่มล็อตใหม่'
+              : mode === 'edit' ? '✏️ แก้ไขล็อต'
+              : `🔁 ต่ออายุล็อต ${esc(lot.bu_code)} (หมด ${_dateFmt(lot.end_date)}) — บันทึกเป็นรอบใหม่`;
   const f = (id, label, type, val, extra = '') =>
     `<div><label>${label}</label><input id="lot-f-${id}" type="${type}" value="${esc(val ?? '')}" ${extra}></div>`;
   return `
