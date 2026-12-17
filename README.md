@@ -271,6 +271,20 @@ EDEVICE_LIST_URL  = 'http://www.amarin.intra/webappl/eDevice_ATV/Computer1.asp'
 | `type` | text | ประเภทเครื่อง |
 | `bu` | bu_code | Business Unit |
 
+### Accessories (คลังอุปกรณ์เสริม)
+
+| Method | Endpoint | |
+|---|---|---|
+| GET / POST | `/api/accessories/types` | ประเภท · PUT/DELETE `/api/accessories/types/<id>` |
+| GET / POST | `/api/accessories/items` | รายการ + `stock` / `issued` / `low` · POST ใส่ `qty` = รับเข้าครั้งแรก |
+| POST | `/api/accessories/items/<id>/receive` | รับเข้า `{qty, po_no, unit_price, note}` |
+| POST | `/api/accessories/items/<id>/adjust` | ปรับยอดเป็น `{count, note}` (note บังคับ) |
+| GET | `/api/accessories/items/<id>/moves` | ประวัติ |
+| GET | `/api/employees/<id>/accessories` | ที่ถืออยู่ + ประวัติ |
+| POST | `/api/employees/<id>/accessories/issue` · `/return` | เบิก `{item_id, qty, note}` / คืน (+`damaged`) |
+
+ยอดคงเหลือ = รับเข้า + คืน − เบิก ± ปรับยอด (จาก `accessory_moves`) — ห้ามแก้ยอดตรง ให้บันทึกเป็นการเคลื่อนไหว
+
 ### Software Lots (ล็อตการซื้อ)
 
 | Method | Endpoint | |

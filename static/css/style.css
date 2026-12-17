@@ -1301,3 +1301,23 @@ tbody td { padding: 10px 14px; vertical-align: middle; }
 .lot-group.soon .lot-group-head { color: #dc2626; }
 .lot-group.warn .lot-group-head { color: #b45309; }
 .lot-group.missing .lot-group-head { color: #64748b; }
+
+/* ── คลังอุปกรณ์เสริม ── */
+.acc-badge { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+.acc-issue { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.acc-issue select, .acc-issue input { padding: 7px 9px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: .82rem; }
+.acc-held-row { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-bottom: 1px solid #f1f5f9; font-size: .82rem; }
+.acc-ic { font-size: 1.2rem; width: 26px; text-align: center; }
+.acc-kind { font-size: .66rem; padding: 1px 7px; border-radius: 99px; background: #f1f5f9; color: #475569; white-space: nowrap; }
+.acc-kind.acc-in     { background: #dcfce7; color: #15803d; }
+.acc-kind.acc-issue  { background: #e0f2fe; color: #0369a1; }
+.acc-kind.acc-return { background: #f3e8ff; color: #7e22ce; }
+.acc-kind.acc-adjust { background: #fef3c7; color: #b45309; }
+.acc-types-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.acc-types { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.acc-type { display: inline-flex; align-items: center; gap: 4px; font-size: .76rem; padding: 3px 4px 3px 9px;
+            border: 1px solid #e2e8f0; border-radius: 99px; background: #fff; }
+.acc-type small { color: #94a3b8; }
+.acc-type button { border: none; background: none; cursor: pointer; font-size: .7rem; padding: 0 3px; opacity: .6; }
+.acc-type button:hover { opacity: 1; }
+.acc-type.off { opacity: .5; text-decoration: line-through; }

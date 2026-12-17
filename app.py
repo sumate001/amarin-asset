@@ -329,6 +329,8 @@ def init_db():
     conn.execute('CREATE INDEX IF NOT EXISTS idx_lots_sw ON software_lots (software_id, bu_code)')
     _migrate_lots(conn)
     conn.commit()
+    _init_accessories(conn)
+    conn.commit()
     # ตาข่ายกันหลุด: ใครไม่ active แล้วแต่ยังถือ software อยู่ → ถอนคืนคลังตอนเริ่มระบบ
     _release_inactive_software(conn, reason='sweep: พนักงานไม่ active')
     conn.commit()
@@ -4889,6 +4891,395 @@ def edevice_apply():
     _invalidate_asset_cache()
     return jsonify({'ok': True, 'assigned': assigned, 'protected': protected,
                     'skipped': skipped, 'code_updated': code_updated})
+
+
+# ─── คลังอุปกรณ์เสริม (เมาส์ คีย์บอร์ด หูฟัง ฯลฯ) ─────────────────────────
+# ยอดคงเหลือ / ของที่แต่ละคนถือ คำนวณจาก accessory_moves ทั้งหมด (ไม่เก็บยอดซ้ำ) → ย้อนดูประวัติได้เสมอ
+#   in = รับเข้าคลัง (+)  issue = เบิกให้พนักงาน (−)  return = พนักงานคืน (+)  adjust = ปรับยอด (±, qty มีเครื่องหมาย)
+ACC_DEFAULT_TYPES = [('เมาส์', '🖱️'), ('คีย์บอร์ด', '⌨️'), ('หูฟัง', '🎧'),
+                     ('เว็บแคม', '📷'), ('สายชาร์จ / อะแดปเตอร์', '🔌')]
+ACC_STOCK_SQL = '''COALESCE(SUM(CASE m.kind WHEN 'in' THEN m.qty WHEN 'return' THEN m.qty
+                                         WHEN 'issue' THEN -m.qty WHEN 'adjust' THEN m.qty END), 0)'''
+
+
+def _init_accessories(conn):
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS accessory_types (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            icon       TEXT,
+            unit       TEXT DEFAULT 'ชิ้น',
+            is_active  INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS accessory_items (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            type_id    INTEGER NOT NULL,
+            name       TEXT NOT NULL,            -- รุ่น เช่น Logitech M90
+            brand      TEXT,
+            min_stock  INTEGER,                  -- ต่ำกว่านี้ = ควรสั่งเพิ่ม
+            note       TEXT,
+            is_active  INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime'))
+        )''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS accessory_moves (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id     INTEGER NOT NULL,
+            kind        TEXT NOT NULL,           -- in / issue / return / adjust
+            qty         INTEGER NOT NULL,
+            employee_id INTEGER,                 -- issue / return
+            po_no       TEXT,
+            unit_price  REAL,
+            note        TEXT,
+            created_at  TEXT DEFAULT (datetime('now','localtime'))
+        )''')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_accmv_item ON accessory_moves (item_id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_accmv_emp ON accessory_moves (employee_id)')
+    if not conn.execute('SELECT 1 FROM accessory_types LIMIT 1').fetchone():
+        conn.executemany('INSERT INTO accessory_types (name, icon) VALUES (?,?)', ACC_DEFAULT_TYPES)
+
+
+def _acc_stock(conn, item_id):
+    return conn.execute(f'SELECT {ACC_STOCK_SQL} FROM accessory_moves m WHERE m.item_id=?',
+                        (item_id,)).fetchone()[0]
+
+
+def _acc_held(conn, eid, item_id):
+    return conn.execute('''SELECT COALESCE(SUM(CASE kind WHEN 'issue' THEN qty
+                                                        WHEN 'return' THEN -qty END), 0)
+                           FROM accessory_moves WHERE employee_id=? AND item_id=?''',
+                        (eid, item_id)).fetchone()[0]
+
+
+def _pos_int(v):
+    n = _int_or_none(v)
+    return n if n is not None and n > 0 else None
+
+
+@app.route('/api/accessories/types', methods=['GET'])
+def acc_types_list():
+    conn = get_db()
+    rows = conn.execute('''
+        SELECT t.*, (SELECT COUNT(*) FROM accessory_items i WHERE i.type_id=t.id) AS items
+        FROM accessory_types t ORDER BY t.is_active DESC, t.name COLLATE NOCASE''').fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route('/api/accessories/types', methods=['POST'])
+def acc_type_add():
+    d = request.json or {}
+    name = (d.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'ต้องระบุชื่อประเภท'}), 400
+    conn = get_db()
+    try:
+        cur = conn.execute('INSERT INTO accessory_types (name, icon, unit) VALUES (?,?,?)',
+                           (name, (d.get('icon') or '').strip() or None,
+                            (d.get('unit') or '').strip() or 'ชิ้น'))
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({'error': f'มีประเภท "{name}" อยู่แล้ว'}), 409
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True, 'id': cur.lastrowid})
+
+
+@app.route('/api/accessories/types/<int:tid>', methods=['PUT'])
+def acc_type_update(tid):
+    d = request.json or {}
+    name = (d.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'ต้องระบุชื่อประเภท'}), 400
+    conn = get_db()
+    try:
+        cur = conn.execute('UPDATE accessory_types SET name=?, icon=?, unit=?, is_active=? WHERE id=?',
+                           (name, (d.get('icon') or '').strip() or None,
+                            (d.get('unit') or '').strip() or 'ชิ้น',
+                            1 if d.get('is_active', 1) else 0, tid))
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({'error': f'มีประเภท "{name}" อยู่แล้ว'}), 409
+    if not cur.rowcount:
+        conn.close()
+        return jsonify({'error': 'ไม่พบประเภท'}), 404
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/accessories/types/<int:tid>', methods=['DELETE'])
+def acc_type_delete(tid):
+    conn = get_db()
+    if conn.execute('SELECT 1 FROM accessory_items WHERE type_id=?', (tid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ประเภทนี้มีรายการอุปกรณ์อยู่ — ปิดใช้งานแทน'}), 409
+    conn.execute('DELETE FROM accessory_types WHERE id=?', (tid,))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/accessories/items', methods=['GET'])
+def acc_items_list():
+    """รายการอุปกรณ์ + คงเหลือ (stock) / ที่พนักงานถืออยู่ (issued) / รับเข้าทั้งหมด (received)"""
+    show_all = request.args.get('all') == '1'
+    conn = get_db()
+    rows = conn.execute(f'''
+        SELECT i.*, t.name AS type_name, t.icon AS type_icon, t.unit AS unit,
+               (SELECT {ACC_STOCK_SQL} FROM accessory_moves m WHERE m.item_id = i.id) AS stock,
+               (SELECT COALESCE(SUM(CASE m.kind WHEN 'issue' THEN m.qty WHEN 'return' THEN -m.qty END), 0)
+                  FROM accessory_moves m WHERE m.item_id = i.id) AS issued,
+               (SELECT COALESCE(SUM(m.qty), 0) FROM accessory_moves m
+                 WHERE m.item_id = i.id AND m.kind = 'in') AS received,
+               (SELECT COUNT(DISTINCT m.employee_id) FROM accessory_moves m
+                 WHERE m.item_id = i.id AND m.employee_id IS NOT NULL) AS people_ever
+        FROM accessory_items i JOIN accessory_types t ON t.id = i.type_id
+        {'' if show_all else 'WHERE i.is_active = 1'}
+        ORDER BY t.name COLLATE NOCASE, i.name COLLATE NOCASE''').fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d['low'] = d['min_stock'] is not None and d['stock'] <= d['min_stock']
+        out.append(d)
+    return jsonify(out)
+
+
+def _acc_item_fields(d):
+    name = (d.get('name') or '').strip()
+    if not name:
+        return None, 'ต้องระบุชื่อ / รุ่น'
+    try:
+        tid = int(d.get('type_id'))
+    except (TypeError, ValueError):
+        return None, 'ต้องเลือกประเภท'
+    ms = _int_or_none(d.get('min_stock'))
+    if ms is not None and ms < 0:
+        return None, 'จำนวนขั้นต่ำต้องไม่ติดลบ'
+    return {'type_id': tid, 'name': name, 'brand': (d.get('brand') or '').strip() or None,
+            'min_stock': ms, 'note': (d.get('note') or '').strip() or None}, None
+
+
+@app.route('/api/accessories/items', methods=['POST'])
+def acc_item_add():
+    """เพิ่มรายการ — ใส่ qty มาด้วยจะบันทึกรับเข้าคลังครั้งแรกให้เลย"""
+    d = request.json or {}
+    f, err = _acc_item_fields(d)
+    if err:
+        return jsonify({'error': err}), 400
+    qty = _int_or_none(d.get('qty'))
+    if qty is not None and qty < 0:
+        return jsonify({'error': 'จำนวนรับเข้าต้องไม่ติดลบ'}), 400
+    conn = get_db()
+    if not conn.execute('SELECT 1 FROM accessory_types WHERE id=?', (f['type_id'],)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ไม่พบประเภท'}), 404
+    if conn.execute('SELECT 1 FROM accessory_items WHERE type_id=? AND name=? COLLATE NOCASE',
+                    (f['type_id'], f['name'])).fetchone():
+        conn.close()
+        return jsonify({'error': f'มี "{f["name"]}" ในประเภทนี้อยู่แล้ว'}), 409
+    cur = conn.execute('INSERT INTO accessory_items (type_id, name, brand, min_stock, note) '
+                       'VALUES (:type_id, :name, :brand, :min_stock, :note)', f)
+    if qty:
+        conn.execute('INSERT INTO accessory_moves (item_id, kind, qty, po_no, unit_price, note) '
+                     "VALUES (?, 'in', ?, ?, ?, ?)",
+                     (cur.lastrowid, qty, (d.get('po_no') or '').strip() or None,
+                      _float_or_none(d.get('unit_price')), 'รับเข้าตอนเพิ่มรายการ'))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True, 'id': cur.lastrowid})
+
+
+@app.route('/api/accessories/items/<int:iid>', methods=['PUT'])
+def acc_item_update(iid):
+    d = request.json or {}
+    f, err = _acc_item_fields(d)
+    if err:
+        return jsonify({'error': err}), 400
+    f['is_active'] = 1 if d.get('is_active', 1) else 0
+    f['id'] = iid
+    conn = get_db()
+    if conn.execute('SELECT 1 FROM accessory_items WHERE type_id=? AND name=? COLLATE NOCASE AND id<>?',
+                    (f['type_id'], f['name'], iid)).fetchone():
+        conn.close()
+        return jsonify({'error': f'มี "{f["name"]}" ในประเภทนี้อยู่แล้ว'}), 409
+    cur = conn.execute('''UPDATE accessory_items SET type_id=:type_id, name=:name, brand=:brand,
+                            min_stock=:min_stock, note=:note, is_active=:is_active,
+                            updated_at=datetime('now','localtime') WHERE id=:id''', f)
+    if not cur.rowcount:
+        conn.close()
+        return jsonify({'error': 'ไม่พบรายการ'}), 404
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/accessories/items/<int:iid>', methods=['DELETE'])
+def acc_item_delete(iid):
+    conn = get_db()
+    if conn.execute('SELECT 1 FROM accessory_moves WHERE item_id=?', (iid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'รายการนี้มีประวัติรับเข้า/เบิกแล้ว — ปิดใช้งานแทน'}), 409
+    conn.execute('DELETE FROM accessory_items WHERE id=?', (iid,))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/accessories/items/<int:iid>/receive', methods=['POST'])
+def acc_receive(iid):
+    """รับเข้าคลัง (ซื้อเพิ่ม)"""
+    d = request.json or {}
+    qty = _pos_int(d.get('qty'))
+    if not qty:
+        return jsonify({'error': 'จำนวนรับเข้าต้องมากกว่า 0'}), 400
+    conn = get_db()
+    if not conn.execute('SELECT 1 FROM accessory_items WHERE id=?', (iid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ไม่พบรายการ'}), 404
+    conn.execute("INSERT INTO accessory_moves (item_id, kind, qty, po_no, unit_price, note) "
+                 "VALUES (?, 'in', ?, ?, ?, ?)",
+                 (iid, qty, (d.get('po_no') or '').strip() or None,
+                  _float_or_none(d.get('unit_price')), (d.get('note') or '').strip() or None))
+    conn.commit()
+    stock = _acc_stock(conn, iid)
+    conn.close()
+    return jsonify({'ok': True, 'stock': stock})
+
+
+@app.route('/api/accessories/items/<int:iid>/adjust', methods=['POST'])
+def acc_adjust(iid):
+    """ปรับยอดตามที่นับได้จริง (ชำรุด / สูญหาย / นับเจอเพิ่ม) — ต้องใส่เหตุผล"""
+    d = request.json or {}
+    target = _int_or_none(d.get('count'))
+    note = (d.get('note') or '').strip()
+    if target is None or target < 0:
+        return jsonify({'error': 'ระบุจำนวนที่นับได้จริง (ตั้งแต่ 0 ขึ้นไป)'}), 400
+    if not note:
+        return jsonify({'error': 'ต้องระบุเหตุผลการปรับยอด'}), 400
+    conn = get_db()
+    if not conn.execute('SELECT 1 FROM accessory_items WHERE id=?', (iid,)).fetchone():
+        conn.close()
+        return jsonify({'error': 'ไม่พบรายการ'}), 404
+    diff = target - _acc_stock(conn, iid)
+    if diff:
+        conn.execute("INSERT INTO accessory_moves (item_id, kind, qty, note) VALUES (?, 'adjust', ?, ?)",
+                     (iid, diff, note))
+        conn.commit()
+    conn.close()
+    return jsonify({'ok': True, 'diff': diff, 'stock': target})
+
+
+@app.route('/api/accessories/items/<int:iid>/moves', methods=['GET'])
+def acc_item_moves(iid):
+    conn = get_db()
+    rows = conn.execute('''
+        SELECT m.*, e.name AS emp_name, e.emp_code, e.bu_code, e.department
+        FROM accessory_moves m LEFT JOIN employees e ON e.id = m.employee_id
+        WHERE m.item_id=? ORDER BY m.id DESC LIMIT 500''', (iid,)).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route('/api/accessories/employee-map', methods=['GET'])
+def acc_employee_map():
+    """{employee_id: จำนวนชิ้นที่ถืออยู่} — ใช้ช่อง อุปกรณ์ ในตารางพนักงาน"""
+    conn = get_db()
+    rows = conn.execute('''
+        SELECT employee_id, SUM(CASE kind WHEN 'issue' THEN qty WHEN 'return' THEN -qty END) n
+        FROM accessory_moves WHERE employee_id IS NOT NULL
+        GROUP BY employee_id HAVING n > 0''').fetchall()
+    conn.close()
+    return jsonify({r['employee_id']: r['n'] for r in rows})
+
+
+@app.route('/api/employees/<int:eid>/accessories', methods=['GET'])
+def emp_accessories(eid):
+    """อุปกรณ์ที่พนักงานถืออยู่ + ประวัติเบิก/คืน"""
+    conn = get_db()
+    held = conn.execute('''
+        SELECT i.id AS item_id, i.name, i.brand, t.name AS type_name, t.icon AS type_icon, t.unit,
+               SUM(CASE m.kind WHEN 'issue' THEN m.qty WHEN 'return' THEN -m.qty END) AS qty,
+               MAX(CASE WHEN m.kind = 'issue' THEN m.created_at END) AS last_issued
+        FROM accessory_moves m
+        JOIN accessory_items i ON i.id = m.item_id
+        JOIN accessory_types t ON t.id = i.type_id
+        WHERE m.employee_id = ?
+        GROUP BY i.id HAVING qty > 0
+        ORDER BY t.name COLLATE NOCASE, i.name COLLATE NOCASE''', (eid,)).fetchall()
+    history = conn.execute('''
+        SELECT m.id, m.kind, m.qty, m.note, m.created_at, i.name, t.name AS type_name, t.icon AS type_icon
+        FROM accessory_moves m
+        JOIN accessory_items i ON i.id = m.item_id
+        JOIN accessory_types t ON t.id = i.type_id
+        WHERE m.employee_id = ? ORDER BY m.id DESC LIMIT 100''', (eid,)).fetchall()
+    conn.close()
+    return jsonify({'held': [dict(r) for r in held], 'history': [dict(r) for r in history]})
+
+
+@app.route('/api/employees/<int:eid>/accessories/issue', methods=['POST'])
+def emp_acc_issue(eid):
+    """เบิกให้พนักงาน — ตัดจากคลัง (ต้องมีของพอ, พนักงานต้อง active)"""
+    d = request.json or {}
+    qty = _pos_int(d.get('qty', 1))
+    try:
+        iid = int(d.get('item_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'ต้องเลือกอุปกรณ์'}), 400
+    if not qty:
+        return jsonify({'error': 'จำนวนต้องมากกว่า 0'}), 400
+    conn = get_db()
+    emp = conn.execute('SELECT status FROM employees WHERE id=?', (eid,)).fetchone()
+    item = conn.execute('SELECT name, is_active FROM accessory_items WHERE id=?', (iid,)).fetchone()
+    err = (('ไม่พบพนักงาน', 404) if not emp else
+           ('พนักงานไม่ Active — เบิกให้ไม่ได้', 409) if emp['status'] != 'active' else
+           ('ไม่พบอุปกรณ์', 404) if not item else
+           ('อุปกรณ์นี้ปิดใช้งานแล้ว', 409) if not item['is_active'] else None)
+    if not err:
+        stock = _acc_stock(conn, iid)
+        if stock < qty:
+            err = (f'ของในคลังไม่พอ — {item["name"]} เหลือ {stock}', 409)
+    if err:
+        conn.close()
+        return jsonify({'error': err[0]}), err[1]
+    conn.execute("INSERT INTO accessory_moves (item_id, kind, qty, employee_id, note) "
+                 "VALUES (?, 'issue', ?, ?, ?)", (iid, qty, eid, (d.get('note') or '').strip() or None))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/employees/<int:eid>/accessories/return', methods=['POST'])
+def emp_acc_return(eid):
+    """พนักงานคืนของ — กลับเข้าคลัง (ของชำรุดให้ใส่ damaged=1 จะไม่นับกลับเข้าคลัง)"""
+    d = request.json or {}
+    qty = _pos_int(d.get('qty', 1))
+    try:
+        iid = int(d.get('item_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'ต้องเลือกอุปกรณ์'}), 400
+    if not qty:
+        return jsonify({'error': 'จำนวนต้องมากกว่า 0'}), 400
+    conn = get_db()
+    held = _acc_held(conn, eid, iid)
+    if held < qty:
+        conn.close()
+        return jsonify({'error': f'พนักงานถืออยู่แค่ {held}'}), 409
+    note = (d.get('note') or '').strip() or None
+    conn.execute("INSERT INTO accessory_moves (item_id, kind, qty, employee_id, note) "
+                 "VALUES (?, 'return', ?, ?, ?)", (iid, qty, eid, note))
+    if d.get('damaged'):
+        # คืนมาแต่ใช้ต่อไม่ได้ → ตัดออกจากคลังทันที (ยังเห็นในประวัติว่าคืนแล้ว)
+        conn.execute("INSERT INTO accessory_moves (item_id, kind, qty, employee_id, note) "
+                     "VALUES (?, 'adjust', ?, ?, ?)",
+                     (iid, -qty, eid, 'ชำรุด — คืนแต่ไม่นับกลับเข้าคลัง' + (f' ({note})' if note else '')))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
 
 
 # ---------- Intranet Sync ----------

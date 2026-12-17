@@ -172,6 +172,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStats();
   loadAssetEmpMap();
   loadSoftwareEmpMap();
+  loadAccEmpMap();
 
   // f-status change → show/hide asset transfer section
   document.getElementById('f-status').addEventListener('change', onStatusChange);
@@ -348,6 +349,7 @@ async function loadEmployees() {
         <td><span class="status-badge status-${e.status}">${e.status === 'active' ? 'Active' : 'Inactive'}</span></td>
         <td style="text-align:center">${assetEmpMap[e.id] ? `<span class="asset-badge" onclick="showAssetDetail(${e.id},${jsq(e.name)})" title="เครื่องที่ใช้งานอยู่ ${assetEmpMap[e.id]} เครื่อง (สถานะ Active)">💻 ${assetEmpMap[e.id]}</span>` : ''}</td>
         <td class="sw-cell" data-emp="${e.id}" data-name="${esc(e.name)}">${swCellHtml(e.id, e.name)}</td>
+        <td class="acc-cell" data-emp="${e.id}" data-name="${esc(e.name)}">${accCellHtml(e.id, e.name)}</td>
         <td>
           <div class="action-btns">
             <button class="icon-btn edit" onclick="editEmployee(${e.id})" title="แก้ไข">✏️</button>
@@ -1082,6 +1084,414 @@ function closeAssetDetailOnOverlay(e) {
 }
 
 // ==============================
+// ==============================
+// ---- คลังอุปกรณ์เสริม (เมาส์ คีย์บอร์ด หูฟัง ฯลฯ) ----
+// ยอดคงเหลือคำนวณจากประวัติ รับเข้า / เบิก / คืน / ปรับยอด ฝั่ง server
+// ==============================
+
+let accEmpMap   = {};     // {employee_id: จำนวนชิ้นที่ถืออยู่}
+let accTypes    = [];
+let accItems    = [];
+let accEmp      = null;   // { id, name, inactive }
+let accEditId   = null;   // item ที่กำลังแก้ในฟอร์มคลัง
+let accPanel    = null;   // { id, mode: 'receive'|'adjust'|'moves' }
+const ACC_KIND  = { in: 'รับเข้า', issue: 'เบิก', return: 'คืน', adjust: 'ปรับยอด' };
+
+async function loadAccEmpMap() {
+  try {
+    const raw = await api('/api/accessories/employee-map');
+    accEmpMap = {};
+    Object.entries(raw).forEach(([k, v]) => { accEmpMap[parseInt(k)] = v; });
+    refreshAccCells();
+  } catch (e) {}
+}
+
+function accCellHtml(empId, empName) {
+  const n = accEmpMap[empId] || 0;
+  const safe = jsq(empName);
+  return n
+    ? `<span class="sw-badge acc-badge" onclick="openAccessories(${empId},${safe})" title="อุปกรณ์ที่เบิกไป ${n} ชิ้น">🖱️ ${n}</span>`
+    : `<button class="sw-add-btn" onclick="openAccessories(${empId},${safe})" title="เบิกอุปกรณ์เสริม">+ เบิก</button>`;
+}
+
+function refreshAccCells() {
+  document.querySelectorAll('#emp-tbody .acc-cell').forEach(td => {
+    td.innerHTML = accCellHtml(parseInt(td.dataset.emp), td.dataset.name);
+  });
+}
+
+async function loadAccData(all) {
+  [accTypes, accItems] = await Promise.all([
+    api('/api/accessories/types'),
+    api('/api/accessories/items' + (all ? '?all=1' : '')),
+  ]);
+}
+
+const accIcon = x => x.type_icon || x.icon || '📦';
+
+// ── อุปกรณ์ของพนักงาน: เบิก / คืน ─────────────────────────────
+
+async function openAccessories(empId, empName) {
+  accEmp = { id: empId, name: empName, inactive: false };
+  document.getElementById('acc-subtitle').textContent = empName;
+  accSetError('acc-error', '');
+  document.getElementById('acc-held').innerHTML = '<div class="lot-empty">กำลังโหลด...</div>';
+  document.getElementById('acc-overlay').classList.add('open');
+  try {
+    const [emp] = await Promise.all([api('/api/employees/' + empId), loadAccData(false)]);
+    accEmp.inactive = emp.status !== 'active';
+  } catch (e) {}
+  accFillIssueSelect();
+  await renderAccEmp();
+}
+
+function accFillIssueSelect() {
+  const sel = document.getElementById('acc-item');
+  const byType = {};
+  accItems.forEach(i => { (byType[i.type_name] ||= []).push(i); });
+  sel.innerHTML = '<option value="">— เลือกอุปกรณ์ที่จะเบิก —</option>' +
+    Object.keys(byType).sort().map(t => `<optgroup label="${esc(accIcon(byType[t][0]) + ' ' + t)}">
+      ${byType[t].map(i => `<option value="${i.id}" ${i.stock > 0 ? '' : 'disabled'}>
+        ${esc(i.name)}${i.brand ? ' · ' + esc(i.brand) : ''} — เหลือ ${i.stock} ${esc(i.unit || '')}</option>`).join('')}
+    </optgroup>`).join('');
+  const off = accEmp && accEmp.inactive;
+  ['acc-item', 'acc-qty', 'acc-note', 'acc-issue-btn'].forEach(id => { document.getElementById(id).disabled = off; });
+  document.getElementById('acc-inactive-note').style.display = off ? '' : 'none';
+  if (!accItems.length) {
+    sel.innerHTML = '<option value="">ยังไม่มีอุปกรณ์ในคลัง — เพิ่มที่ "คลังอุปกรณ์" ก่อน</option>';
+  }
+}
+
+async function renderAccEmp() {
+  let d;
+  try { d = await api(`/api/employees/${accEmp.id}/accessories`); }
+  catch (e) { document.getElementById('acc-held').innerHTML = '<div class="lot-empty">โหลดไม่สำเร็จ</div>'; return; }
+  accEmpMap[accEmp.id] = d.held.reduce((n, h) => n + h.qty, 0);
+  refreshAccCells();
+
+  document.getElementById('acc-held').innerHTML = d.held.length ? d.held.map(h => `
+    <div class="acc-held-row">
+      <span class="acc-ic">${accIcon(h)}</span>
+      <div style="flex:1;min-width:0">
+        <div class="swcat-name">${esc(h.name)} <span class="lot-sub">${esc(h.type_name)}${h.brand ? ' · ' + esc(h.brand) : ''}</span></div>
+        <div class="lot-sub">เบิกล่าสุด ${_dateFmt(h.last_issued)}</div>
+      </div>
+      <b style="white-space:nowrap">${h.qty} ${esc(h.unit || '')}</b>
+      <button class="btn btn-secondary btn-sm" onclick="accReturn(${h.item_id}, ${h.qty}, false)">↩ คืน</button>
+      <button class="btn btn-secondary btn-sm" onclick="accReturn(${h.item_id}, ${h.qty}, true)" title="คืนมาแต่ชำรุด — ไม่นับกลับเข้าคลัง">⚠ คืน (ชำรุด)</button>
+    </div>`).join('')
+    : '<div class="lot-empty">ยังไม่ได้เบิกอุปกรณ์</div>';
+
+  document.getElementById('acc-history').innerHTML = d.history.length ? `
+    <details><summary>ประวัติเบิก / คืน (${d.history.length})</summary>
+      <table class="lot-table" style="margin-top:6px"><tbody>${d.history.map(m => `
+        <tr><td style="white-space:nowrap">${_dateFmt(m.created_at)}</td>
+            <td><span class="acc-kind acc-${m.kind}">${ACC_KIND[m.kind] || m.kind}</span></td>
+            <td>${accIcon(m)} ${esc(m.name)}</td>
+            <td style="text-align:right">${Math.abs(m.qty)}</td>
+            <td class="lot-sub">${esc(m.note || '')}</td></tr>`).join('')}
+      </tbody></table></details>` : '';
+}
+
+async function accIssue() {
+  const item_id = document.getElementById('acc-item').value;
+  const qty     = document.getElementById('acc-qty').value || '1';
+  const note    = document.getElementById('acc-note').value.trim();
+  if (!item_id) return accSetError('acc-error', 'กรุณาเลือกอุปกรณ์');
+  if (!/^\d+$/.test(qty) || +qty < 1) return accSetError('acc-error', 'จำนวนต้องเป็นจำนวนเต็มตั้งแต่ 1');
+  const btn = document.getElementById('acc-issue-btn');
+  btn.disabled = true;
+  try {
+    await api(`/api/employees/${accEmp.id}/accessories/issue`, 'POST', { item_id, qty, note });
+    showToast('บันทึกการเบิกแล้ว', 'success');
+    accSetError('acc-error', '');
+    document.getElementById('acc-qty').value = '1';
+    document.getElementById('acc-note').value = '';
+    await loadAccData(false);
+    accFillIssueSelect();
+    await renderAccEmp();
+  } catch (e) {
+    accSetError('acc-error', e.error || 'เบิกไม่สำเร็จ');
+  } finally { btn.disabled = !!accEmp.inactive; }
+}
+
+async function accReturn(itemId, held, damaged) {
+  let qty = 1;
+  if (held > 1) {
+    const v = prompt(`คืนกี่ชิ้น? (ถืออยู่ ${held})`, String(held));
+    if (v === null) return;
+    qty = parseInt(v, 10);
+    if (!(qty >= 1 && qty <= held)) { showToast('จำนวนไม่ถูกต้อง', 'error'); return; }
+  } else if (!confirm(damaged ? 'บันทึกคืนแบบชำรุด (ไม่นับกลับเข้าคลัง)?' : 'บันทึกการคืนกลับเข้าคลัง?')) return;
+  const note = damaged ? (prompt('อาการชำรุด (ไม่บังคับ)', '') || '') : '';
+  try {
+    await api(`/api/employees/${accEmp.id}/accessories/return`, 'POST',
+              { item_id: itemId, qty, damaged: damaged ? 1 : 0, note });
+    showToast(damaged ? 'บันทึกคืน (ชำรุด) แล้ว' : 'คืนเข้าคลังแล้ว', 'success');
+    await loadAccData(false);
+    accFillIssueSelect();
+    await renderAccEmp();
+  } catch (e) { showToast(e.error || 'บันทึกไม่สำเร็จ', 'error'); }
+}
+
+function closeAccessories() { document.getElementById('acc-overlay').classList.remove('open'); }
+function closeAccOnOverlay(e) { if (e.target === document.getElementById('acc-overlay')) closeAccessories(); }
+
+function accSetError(id, msg) {
+  const el = document.getElementById(id);
+  el.textContent = msg || '';
+  el.style.display = msg ? '' : 'none';
+}
+
+// ── คลังอุปกรณ์: ประเภท / รายการ / รับเข้า / ปรับยอด ─────────────
+
+async function openAccCatalog() {
+  accEditId = null; accPanel = null;
+  document.getElementById('acccat-overlay').classList.add('open');
+  document.getElementById('acccat-list').innerHTML = '<div class="lot-empty">กำลังโหลด...</div>';
+  accCancelEdit();
+  await reloadAccCatalog();
+}
+
+async function reloadAccCatalog() {
+  try { await loadAccData(document.getElementById('acc-show-inactive').checked); }
+  catch (e) { document.getElementById('acccat-list').innerHTML = '<div class="lot-empty">โหลดคลังไม่สำเร็จ</div>'; return; }
+  renderAccTypes();
+  renderAccCatalog();
+}
+
+function renderAccTypes() {
+  document.getElementById('acc-types').innerHTML = accTypes.map(t => `
+    <span class="acc-type${t.is_active ? '' : ' off'}" title="${t.items} รายการ · หน่วย: ${esc(t.unit || 'ชิ้น')}">
+      ${esc(t.icon || '📦')} ${esc(t.name)} <small>${t.items}</small>
+      <button onclick="accEditType(${t.id})" title="แก้ไขประเภท">✏️</button>
+    </span>`).join('') +
+    `<button class="btn btn-secondary btn-sm" onclick="accAddType()">+ เพิ่มประเภท</button>`;
+  const sel = document.getElementById('accf-type');
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">— เลือกประเภท —</option>' + accTypes.filter(t => t.is_active || String(t.id) === keep)
+    .map(t => `<option value="${t.id}">${esc((t.icon || '📦') + ' ' + t.name)}</option>`).join('');
+  sel.value = keep;
+}
+
+async function accAddType() {
+  const name = (prompt('ชื่อประเภทอุปกรณ์ใหม่ (เช่น แท่นวางโน้ตบุ๊ก)') || '').trim();
+  if (!name) return;
+  const icon = (prompt('ไอคอน (emoji ไม่บังคับ เช่น 💻)', '') || '').trim();
+  const unit = (prompt('หน่วยนับ', 'ชิ้น') || 'ชิ้น').trim();
+  try {
+    await api('/api/accessories/types', 'POST', { name, icon, unit });
+    showToast('เพิ่มประเภทแล้ว', 'success');
+    await reloadAccCatalog();
+  } catch (e) { showToast(e.error || 'เพิ่มไม่สำเร็จ', 'error'); }
+}
+
+async function accEditType(tid) {
+  const t = accTypes.find(x => x.id === tid);
+  if (!t) return;
+  const name = prompt('ชื่อประเภท', t.name);
+  if (name === null || !name.trim()) return;
+  const icon = prompt('ไอคอน (emoji)', t.icon || '');
+  if (icon === null) return;
+  const unit = prompt('หน่วยนับ', t.unit || 'ชิ้น');
+  if (unit === null) return;
+  const active = confirm(`ให้ประเภท "${name.trim()}" เปิดใช้งานอยู่หรือไม่?\nOK = เปิดใช้งาน · Cancel = ปิดใช้งาน`);
+  try {
+    await api(`/api/accessories/types/${tid}`, 'PUT', { name: name.trim(), icon: icon.trim(), unit: unit.trim(), is_active: active ? 1 : 0 });
+    showToast('แก้ไขประเภทแล้ว', 'success');
+    await reloadAccCatalog();
+  } catch (e) { showToast(e.error || 'แก้ไขไม่สำเร็จ', 'error'); }
+}
+
+function renderAccCatalog() {
+  const q = document.getElementById('acc-search').value.trim().toLowerCase();
+  const rows = accItems.filter(i => !q || [i.name, i.brand, i.type_name, i.note]
+    .some(v => (v || '').toLowerCase().includes(q)));
+  const nLow = accItems.filter(i => i.low && i.is_active).length;
+  document.getElementById('acc-count').innerHTML = `${rows.length} รายการ` +
+    ` · คงเหลือรวม ${rows.reduce((n, i) => n + i.stock, 0).toLocaleString()} · เบิกไปแล้ว ${rows.reduce((n, i) => n + i.issued, 0).toLocaleString()}` +
+    (nLow ? ` · <b style="color:#dc2626">ใกล้หมด ${nLow}</b>` : '');
+  const el = document.getElementById('acccat-list');
+  if (!rows.length) { el.innerHTML = '<div class="lot-empty">ยังไม่มีรายการ — เพิ่มด้านบนได้เลย</div>'; return; }
+  const byType = {};
+  rows.forEach(i => { (byType[i.type_name] ||= []).push(i); });
+  el.innerHTML = Object.keys(byType).sort().map(t => `
+    <div class="swcat-group">
+      <div class="swcat-group-head">${esc(accIcon(byType[t][0]))} ${esc(t)} <span>${byType[t].length}</span></div>
+      ${byType[t].map(i => `
+        <div class="swcat-row${i.is_active ? '' : ' off'}${i.low ? ' over' : ''}" data-acc="${i.id}">
+          <div class="swcat-main">
+            <div class="swcat-name">${esc(i.name)} ${i.is_active ? '' : '<span class="sw-off">ปิดใช้งาน</span>'}</div>
+            <div class="swcat-meta">${i.brand ? esc(i.brand) : '<span style="color:#cbd5e1">ไม่ระบุยี่ห้อ</span>'}
+              ${i.min_stock != null ? ` · ขั้นต่ำ ${i.min_stock}` : ''}${i.note ? ' · ' + esc(i.note) : ''}</div>
+          </div>
+          <div class="swcat-seats">
+            <div class="n">${i.stock} <small>${esc(i.unit || '')} คงเหลือ</small></div>
+            ${i.low ? '<div class="s over">⚠ ใกล้หมด / ควรสั่งเพิ่ม</div>' : ''}
+            <div class="s">เบิกไปแล้ว ${i.issued} · รับเข้ารวม ${i.received}</div>
+          </div>
+          <div class="action-btns">
+            <button class="lot-btn" onclick="accOpenPanel(${i.id}, 'receive')" title="รับของเข้าคลัง (ซื้อเพิ่ม)">＋ รับเข้า</button>
+            <button class="lot-btn empty" onclick="accOpenPanel(${i.id}, 'adjust')" title="ปรับยอดตามที่นับได้จริง">⚖ ปรับยอด</button>
+            <button class="lot-btn empty" onclick="accOpenPanel(${i.id}, 'moves')" title="ประวัติรับเข้า / เบิก / คืน">🕘</button>
+            <button class="icon-btn edit" onclick="accStartEdit(${i.id})" title="แก้ไข">✏️</button>
+            <button class="icon-btn del" onclick="accDeleteItem(${i.id})" title="ลบ (เฉพาะที่ยังไม่มีประวัติ)">🗑️</button>
+          </div>
+        </div>`).join('')}
+    </div>`).join('');
+  if (accPanel) accRenderPanel();
+}
+
+function accOpenPanel(id, mode) {
+  accPanel = (accPanel && accPanel.id === id && accPanel.mode === mode) ? null : { id, mode };
+  document.querySelectorAll('#acccat-list .lot-panel').forEach(el => el.remove());
+  if (accPanel) accRenderPanel();
+}
+
+async function accRenderPanel() {
+  document.querySelectorAll('#acccat-list .lot-panel').forEach(el => el.remove());
+  const row = document.querySelector(`#acccat-list .swcat-row[data-acc="${accPanel.id}"]`);
+  const it  = accItems.find(i => i.id === accPanel.id);
+  if (!row || !it) return;
+  const { mode } = accPanel;
+  let html;
+  if (mode === 'receive') {
+    html = `<div class="lot-form-title">＋ รับ ${esc(it.name)} เข้าคลัง</div>
+      <div class="lot-form-grid">
+        <div><label>จำนวน <span class="req">*</span></label><input id="accp-qty" type="number" min="1" step="1" value="1"></div>
+        <div><label>เลข PO</label><input id="accp-po" type="text"></div>
+        <div><label>ราคาต่อหน่วย (บาท)</label><input id="accp-price" type="number" min="0" step="0.01"></div>
+      </div>
+      <div class="lot-form-row"><input id="accp-note" type="text" placeholder="หมายเหตุ (ไม่บังคับ)" style="flex:1">
+        <button class="btn btn-primary btn-sm" onclick="accDoReceive()">บันทึกรับเข้า</button></div>`;
+  } else if (mode === 'adjust') {
+    html = `<div class="lot-form-title">⚖ ปรับยอด ${esc(it.name)} — ในระบบมี ${it.stock} ${esc(it.unit || '')}</div>
+      <div class="lot-form-grid">
+        <div><label>นับได้จริง <span class="req">*</span></label><input id="accp-count" type="number" min="0" step="1" value="${it.stock}"></div>
+      </div>
+      <div class="lot-form-row"><input id="accp-note" type="text" placeholder="เหตุผล เช่น ชำรุด 2 ชิ้น / นับสต็อกสิ้นปี (บังคับ)" style="flex:1">
+        <button class="btn btn-primary btn-sm" onclick="accDoAdjust()">บันทึกปรับยอด</button></div>`;
+  } else {
+    html = '<div class="lot-empty">กำลังโหลด...</div>';
+  }
+  row.insertAdjacentHTML('afterend', `<div class="lot-panel"><div class="lot-form" style="margin-top:0">${html}
+    <div id="accp-error" class="sw-error" style="display:none"></div></div></div>`);
+  if (mode === 'moves') {
+    let mv = [];
+    try { mv = await api(`/api/accessories/items/${it.id}/moves`); } catch (e) {}
+    const box = document.querySelector('#acccat-list .lot-panel .lot-form');
+    if (!box) return;
+    box.innerHTML = `<div class="lot-form-title">🕘 ประวัติ ${esc(it.name)}</div>` + (mv.length ? `
+      <div style="overflow-x:auto"><table class="lot-table"><thead><tr><th>วันที่</th><th>รายการ</th>
+        <th style="text-align:right">จำนวน</th><th>พนักงาน</th><th>PO / ราคา</th><th>หมายเหตุ</th></tr></thead>
+      <tbody>${mv.map(m => `<tr>
+        <td style="white-space:nowrap">${_dateFmt(m.created_at)}</td>
+        <td><span class="acc-kind acc-${m.kind}">${ACC_KIND[m.kind] || m.kind}</span></td>
+        <td style="text-align:right;font-weight:700">${m.kind === 'issue' ? '−' : m.kind === 'adjust' ? (m.qty > 0 ? '+' : '−') : '+'}${Math.abs(m.qty)}</td>
+        <td>${m.emp_name ? `${esc(m.emp_name)} <span class="lot-sub">${esc(m.bu_code || '')}</span>` : ''}</td>
+        <td>${esc(m.po_no || '')}${m.unit_price != null ? ' · ' + Number(m.unit_price).toLocaleString('th-TH') : ''}</td>
+        <td class="lot-sub">${esc(m.note || '')}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="lot-empty">ยังไม่มีประวัติ</div>');
+  }
+}
+
+async function accDoReceive() {
+  const qty = document.getElementById('accp-qty').value;
+  if (!/^\d+$/.test(qty) || +qty < 1) return accSetError('accp-error', 'จำนวนต้องเป็นจำนวนเต็มตั้งแต่ 1');
+  try {
+    await api(`/api/accessories/items/${accPanel.id}/receive`, 'POST', {
+      qty, po_no: document.getElementById('accp-po').value.trim(),
+      unit_price: document.getElementById('accp-price').value,
+      note: document.getElementById('accp-note').value.trim() });
+    showToast('รับเข้าคลังแล้ว', 'success');
+    accPanel = null;
+    await reloadAccCatalog();
+  } catch (e) { accSetError('accp-error', e.error || 'บันทึกไม่สำเร็จ'); }
+}
+
+async function accDoAdjust() {
+  const count = document.getElementById('accp-count').value;
+  const note  = document.getElementById('accp-note').value.trim();
+  if (!/^\d+$/.test(count)) return accSetError('accp-error', 'ระบุจำนวนที่นับได้จริง');
+  if (!note) return accSetError('accp-error', 'กรุณาระบุเหตุผลการปรับยอด');
+  try {
+    const r = await api(`/api/accessories/items/${accPanel.id}/adjust`, 'POST', { count, note });
+    showToast(r.diff ? `ปรับยอด ${r.diff > 0 ? '+' : ''}${r.diff} แล้ว` : 'ยอดตรงอยู่แล้ว ไม่มีการเปลี่ยนแปลง', 'success');
+    accPanel = null;
+    await reloadAccCatalog();
+  } catch (e) { accSetError('accp-error', e.error || 'บันทึกไม่สำเร็จ'); }
+}
+
+function accStartEdit(id) {
+  const i = accItems.find(x => x.id === id);
+  if (!i) return;
+  accEditId = id;
+  document.getElementById('accf-type').value  = i.type_id;
+  document.getElementById('accf-name').value  = i.name || '';
+  document.getElementById('accf-brand').value = i.brand || '';
+  document.getElementById('accf-min').value   = i.min_stock ?? '';
+  document.getElementById('accf-note').value  = i.note || '';
+  document.getElementById('accf-active').checked = !!i.is_active;
+  document.querySelectorAll('.accf-new').forEach(el => el.style.display = 'none');
+  document.getElementById('accf-active-wrap').style.display = '';
+  document.getElementById('accf-save').textContent = 'บันทึก';
+  document.getElementById('accf-cancel').style.display = '';
+  accSetError('accf-error', '');
+  document.querySelector('#acccat-overlay .modal-body').scrollTop = 0;
+  document.getElementById('accf-name').focus();
+}
+
+function accCancelEdit() {
+  accEditId = null;
+  ['accf-name', 'accf-brand', 'accf-min', 'accf-note', 'accf-qty', 'accf-po', 'accf-price']
+    .forEach(id => { document.getElementById(id).value = ''; });
+  document.getElementById('accf-active').checked = true;
+  document.querySelectorAll('.accf-new').forEach(el => el.style.display = '');
+  document.getElementById('accf-active-wrap').style.display = 'none';
+  document.getElementById('accf-save').textContent = 'เพิ่มเข้าคลัง';
+  document.getElementById('accf-cancel').style.display = 'none';
+  accSetError('accf-error', '');
+}
+
+async function accSaveItem() {
+  const g = id => document.getElementById('accf-' + id).value.trim();
+  const body = { type_id: g('type'), name: g('name'), brand: g('brand'), min_stock: g('min'), note: g('note'),
+                 is_active: document.getElementById('accf-active').checked ? 1 : 0 };
+  if (!body.type_id) return accSetError('accf-error', 'กรุณาเลือกประเภท');
+  if (!body.name) return accSetError('accf-error', 'กรุณาระบุชื่อ / รุ่น');
+  if (body.min_stock && !/^\d+$/.test(body.min_stock)) return accSetError('accf-error', 'จำนวนขั้นต่ำต้องเป็นจำนวนเต็ม');
+  if (!accEditId) {
+    Object.assign(body, { qty: g('qty'), po_no: g('po'), unit_price: g('price') });
+    if (body.qty && !/^\d+$/.test(body.qty)) return accSetError('accf-error', 'จำนวนรับเข้าต้องเป็นจำนวนเต็ม');
+  }
+  const btn = document.getElementById('accf-save');
+  btn.disabled = true;
+  try {
+    if (accEditId) await api(`/api/accessories/items/${accEditId}`, 'PUT', body);
+    else           await api('/api/accessories/items', 'POST', body);
+    showToast(accEditId ? 'แก้ไขรายการแล้ว' : 'เพิ่มเข้าคลังแล้ว', 'success');
+    accCancelEdit();
+    await reloadAccCatalog();
+  } catch (e) { accSetError('accf-error', e.error || 'บันทึกไม่สำเร็จ'); }
+  finally { btn.disabled = false; }
+}
+
+async function accDeleteItem(id) {
+  const i = accItems.find(x => x.id === id);
+  if (!i || !confirm(`ลบ "${i.name}" ออกจากคลัง?`)) return;
+  try {
+    await api(`/api/accessories/items/${id}`, 'DELETE');
+    showToast('ลบแล้ว', 'success');
+    await reloadAccCatalog();
+  } catch (e) { showToast(e.error || 'ลบไม่สำเร็จ', 'error'); }
+}
+
+function closeAccCatalog() {
+  document.getElementById('acccat-overlay').classList.remove('open');
+  loadAccEmpMap();
+}
+function closeAccCatOnOverlay(e) { if (e.target === document.getElementById('acccat-overlay')) closeAccCatalog(); }
+
 // ---- Software ถือครอง ----
 // ==============================
 
