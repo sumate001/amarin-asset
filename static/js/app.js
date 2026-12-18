@@ -138,7 +138,8 @@ function toggleNoTimelineDetail(buCode, safeId) {
 let currentPage = 1;
 let totalPages  = 1;
 let filters     = { q: '', bu: '', dept: '', position: '', status: '', software: '',
-                    hasAsset: false, noAsset: false, hasSw: false, noSw: false };
+                    hasAsset: false, noAsset: false, hasSw: false, noSw: false,
+                    hasAcc: false, accType: '' };
 let buMap       = {};  // bu_code -> bu name
 
 // ---- Asset State ----
@@ -307,7 +308,8 @@ async function loadFilters() {
 // ---- Load employees ----
 async function loadEmployees() {
   // กรอง "มี/ไม่มี ทรัพย์สิน–Software" ทำฝั่ง client → ต้องดึงทั้งชุดมาก่อน
-  const localFilterOn = filters.hasAsset || filters.noAsset || filters.hasSw || filters.noSw;
+  const localFilterOn = filters.hasAsset || filters.noAsset || filters.hasSw || filters.noSw ||
+                        filters.hasAcc || filters.accType;
   const params = new URLSearchParams({
     page: localFilterOn ? 1 : currentPage,
     per_page: localFilterOn ? 9999 : 50,
@@ -328,6 +330,8 @@ async function loadEmployees() {
   else if (filters.noAsset) employees = employees.filter(e => !assetEmpMap[e.id]);
   if (filters.hasSw)        employees = employees.filter(e => swEmpMap[e.id]);
   else if (filters.noSw)    employees = employees.filter(e => !swEmpMap[e.id]);
+  if (filters.hasAcc)       employees = employees.filter(e => accEmpMap[e.id]);
+  if (filters.accType)      employees = employees.filter(e => (accEmpTypes[e.id] || []).includes(+filters.accType));
 
   renderEmpFilterInfo(employees.length, data.total);
 
@@ -870,6 +874,9 @@ function renderEmpFilterInfo(showing, total) {
   if (filters.noAsset)  chips.push(['noAsset',  '🚫 ไม่มีเครื่อง Active']);
   if (filters.hasSw)    chips.push(['hasSw',    '🧩 มี Software']);
   if (filters.noSw)     chips.push(['noSw',     '🚫 ยังไม่บันทึก Software']);
+  if (filters.hasAcc)   chips.push(['hasAcc',   '🖱️ ถืออุปกรณ์เสริม']);
+  if (filters.accType)  chips.push(['accType',  'ถือ ' + ((document.getElementById('filter-acc-type')
+                                    .selectedOptions[0] || {}).textContent || '').trim()]);
 
   document.getElementById('result-info').innerHTML =
     `<span><span class="ri-count">${showing.toLocaleString()}</span> จาก ${total.toLocaleString()} รายการ</span>` +
@@ -887,9 +894,10 @@ async function clearEmpFilter(key) {
     status: 'filter-status', software: 'filter-software',
     hasAsset: 'filter-has-asset', noAsset: 'filter-no-asset',
     hasSw: 'filter-has-sw', noSw: 'filter-no-sw',
+    hasAcc: 'filter-has-acc', accType: 'filter-acc-type',
   }[key];
 
-  if (['hasAsset', 'noAsset', 'hasSw', 'noSw'].includes(key)) {
+  if (['hasAsset', 'noAsset', 'hasSw', 'noSw', 'hasAcc'].includes(key)) {
     filters[key] = false;
     const cb = document.getElementById(el);
     cb.checked = false;
@@ -908,10 +916,11 @@ async function clearEmpFilter(key) {
 
 async function resetEmpFilters() {
   filters = { q: '', bu: '', dept: '', position: '', status: '', software: '',
-              hasAsset: false, noAsset: false, hasSw: false, noSw: false };
-  ['search', 'filter-bu', 'filter-dept', 'filter-position', 'filter-status', 'filter-software']
-    .forEach(id => { document.getElementById(id).value = ''; });
-  ['filter-has-asset', 'filter-no-asset', 'filter-has-sw', 'filter-no-sw'].forEach(id => {
+              hasAsset: false, noAsset: false, hasSw: false, noSw: false,
+              hasAcc: false, accType: '' };
+  ['search', 'filter-bu', 'filter-dept', 'filter-position', 'filter-status', 'filter-software',
+   'filter-acc-type'].forEach(id => { document.getElementById(id).value = ''; });
+  ['filter-has-asset', 'filter-no-asset', 'filter-has-sw', 'filter-no-sw', 'filter-has-acc'].forEach(id => {
     const cb = document.getElementById(id);
     cb.checked = false;
     cb.closest('label').classList.remove('active');
@@ -933,6 +942,20 @@ function _toggleEmpPair(cbId, otherId, key, otherKey) {
     other.closest('label').classList.remove('active');
     filters[otherKey] = false;
   }
+  currentPage = 1;
+  loadEmployees();
+}
+
+function onHasAccChange() {
+  const cb = document.getElementById('filter-has-acc');
+  filters.hasAcc = cb.checked;
+  cb.closest('label').classList.toggle('active', cb.checked);
+  currentPage = 1;
+  loadEmployees();
+}
+
+function onAccTypeFilterChange() {
+  filters.accType = document.getElementById('filter-acc-type').value;
   currentPage = 1;
   loadEmployees();
 }
@@ -1090,6 +1113,7 @@ function closeAssetDetailOnOverlay(e) {
 // ==============================
 
 let accEmpMap   = {};     // {employee_id: จำนวนชิ้นที่ถืออยู่}
+let accEmpTypes = {};     // {employee_id: [type_id ที่ถืออยู่]} — ตัวกรองตามประเภท
 let accTypes    = [];
 let accItems    = [];
 let accEmp      = null;   // { id, name, inactive }
@@ -1099,10 +1123,18 @@ const ACC_KIND  = { in: 'รับเข้า', issue: 'เบิก', return: 
 
 async function loadAccEmpMap() {
   try {
-    const raw = await api('/api/accessories/employee-map');
-    accEmpMap = {};
-    Object.entries(raw).forEach(([k, v]) => { accEmpMap[parseInt(k)] = v; });
+    const [raw, types] = await Promise.all([
+      api('/api/accessories/employee-map?detail=1'), api('/api/accessories/types')]);
+    accEmpMap = {}; accEmpTypes = {};
+    Object.entries(raw).forEach(([k, v]) => { accEmpMap[parseInt(k)] = v.n; accEmpTypes[parseInt(k)] = v.types; });
     refreshAccCells();
+    const sel = document.getElementById('filter-acc-type');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">🖱️ ทุกประเภทอุปกรณ์</option>' + types.filter(t => t.is_active || String(t.id) === keep)
+      .map(t => `<option value="${t.id}">${esc((t.icon || '📦') + ' ' + t.name)}</option>`).join('');
+    sel.value = keep;
+    // ถ้ากรองตามอุปกรณ์อยู่ตอนที่ยอดเพิ่งมาถึง ต้องกรองใหม่ให้ตรง
+    if (filters.hasAcc || filters.accType) loadEmployees();
   } catch (e) {}
 }
 
@@ -1167,6 +1199,7 @@ async function renderAccEmp() {
   try { d = await api(`/api/employees/${accEmp.id}/accessories`); }
   catch (e) { document.getElementById('acc-held').innerHTML = '<div class="lot-empty">โหลดไม่สำเร็จ</div>'; return; }
   accEmpMap[accEmp.id] = d.held.reduce((n, h) => n + h.qty, 0);
+  accEmpTypes[accEmp.id] = [...new Set(d.held.map(h => h.type_id))];
   refreshAccCells();
 
   document.getElementById('acc-held').innerHTML = d.held.length ? d.held.map(h => `

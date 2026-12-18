@@ -5187,14 +5187,24 @@ def acc_item_moves(iid):
 
 @app.route('/api/accessories/employee-map', methods=['GET'])
 def acc_employee_map():
-    """{employee_id: จำนวนชิ้นที่ถืออยู่} — ใช้ช่อง อุปกรณ์ ในตารางพนักงาน"""
+    """{employee_id: จำนวนชิ้นที่ถืออยู่} — ใช้ช่อง อุปกรณ์ ในตารางพนักงาน
+    ?detail=1 → {employee_id: {n, types: [type_id, ...]}} ใช้กรองตามประเภทอุปกรณ์"""
     conn = get_db()
     rows = conn.execute('''
-        SELECT employee_id, SUM(CASE kind WHEN 'issue' THEN qty WHEN 'return' THEN -qty END) n
-        FROM accessory_moves WHERE employee_id IS NOT NULL
-        GROUP BY employee_id HAVING n > 0''').fetchall()
+        SELECT m.employee_id, i.type_id,
+               SUM(CASE m.kind WHEN 'issue' THEN m.qty WHEN 'return' THEN -m.qty END) n
+        FROM accessory_moves m JOIN accessory_items i ON i.id = m.item_id
+        WHERE m.employee_id IS NOT NULL
+        GROUP BY m.employee_id, i.type_id HAVING n > 0''').fetchall()
     conn.close()
-    return jsonify({r['employee_id']: r['n'] for r in rows})
+    out = {}
+    for r in rows:
+        e = out.setdefault(r['employee_id'], {'n': 0, 'types': []})
+        e['n'] += r['n']
+        e['types'].append(r['type_id'])
+    if request.args.get('detail') == '1':
+        return jsonify(out)
+    return jsonify({k: v['n'] for k, v in out.items()})
 
 
 @app.route('/api/employees/<int:eid>/accessories', methods=['GET'])
@@ -5202,14 +5212,15 @@ def emp_accessories(eid):
     """อุปกรณ์ที่พนักงานถืออยู่ + ประวัติเบิก/คืน"""
     conn = get_db()
     held = conn.execute('''
-        SELECT i.id AS item_id, i.name, i.brand, t.name AS type_name, t.icon AS type_icon, t.unit,
+        SELECT i.id AS item_id, i.type_id, i.name, i.brand, t.name AS type_name, t.icon AS type_icon, t.unit,
                SUM(CASE m.kind WHEN 'issue' THEN m.qty WHEN 'return' THEN -m.qty END) AS qty,
                MAX(CASE WHEN m.kind = 'issue' THEN m.created_at END) AS last_issued
         FROM accessory_moves m
         JOIN accessory_items i ON i.id = m.item_id
         JOIN accessory_types t ON t.id = i.type_id
         WHERE m.employee_id = ?
-        GROUP BY i.id HAVING qty > 0
+        GROUP BY i.id
+        HAVING SUM(CASE m.kind WHEN 'issue' THEN m.qty WHEN 'return' THEN -m.qty END) > 0
         ORDER BY t.name COLLATE NOCASE, i.name COLLATE NOCASE''', (eid,)).fetchall()
     history = conn.execute('''
         SELECT m.id, m.kind, m.qty, m.note, m.created_at, i.name, t.name AS type_name, t.icon AS type_icon
